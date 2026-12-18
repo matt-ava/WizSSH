@@ -1,0 +1,78 @@
+name: Release Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsecret-1-dev
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build & stage wizssh-mcp-proxy sidecar (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          cargo build --release -p wizssh-mcp-proxy --target ${{ matrix.target }} --target-dir target-proxy
+          mkdir -p src-tauri/binaries
+          cp "target-proxy/${{ matrix.target }}/release/wizssh-mcp-proxy" "src-tauri/binaries/wizssh-mcp-proxy-${{ matrix.target }}"
+          chmod +x "src-tauri/binaries/wizssh-mcp-proxy-${{ matrix.target }}"
+
+      - name: Build & stage wizssh-mcp-proxy sidecar (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --release -p wizssh-mcp-proxy --target ${{ matrix.target }} --target-dir target-proxy
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
+          Copy-Item "target-proxy/${{ matrix.target }}/release/wizssh-mcp-proxy.exe" "src-tauri/binaries/wizssh-mcp-proxy-${{ matrix.target }}.exe"
+
+      - name: Build & bundle Tauri installers
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "WizSSH v__VERSION__"
+          releaseBody: "Cross-platform desktop installers for WizSSH (including the bundled `wizssh-mcp-proxy` stdio bridge)."
+          releaseDraft: true
+          prerelease: false
+          args: --target ${{ matrix.target }} --config '{"bundle":{"externalBin":["binaries/wizssh-mcp-proxy"]}}'

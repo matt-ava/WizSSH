@@ -1,0 +1,85 @@
+# Functional Source License, Version 1.1, Apache 2.0 Future License (FSL-1.1-Apache-2.0)
+
+Copyright 2026 matt-ava
+
+## Terms and Conditions
+
+### Licensor
+
+matt-ava
+
+### Software
+
+WizSSH ("the Software")
+
+### Change Date
+
+Two years from the date each version of the Software is first made available
+to the public.
+
+### Change License
+
+Apache License, Version 2.0
+
+---
+
+### 1. Permission
+
+Licensor hereby grants you a non-exclusive, royalty-free, worldwide,
+non-sublicensable, non-transferable license to use, copy, modify, make available,
+and distribute the Software, in each case subject to the limitations and
+conditions below.
+
+### 2. Limitations — Permitted Purpose Only
+
+You may use, copy, modify, make available, and distribute the Software solely for
+a **Permitted Purpose**.
+
+A **Permitted Purpose** is any purpose **other than** a **Competing Use**.
+
+A **Competing Use** means making the Software (or any modification or derivative
+work thereof) available to others as part of a commercial product or service
+that competes directly with the Software or any commercial offering provided by
+Licensor using the Software, including but not limited to:
+
+1. Offering WizSSH (or a rebranded, hosted, or SaaS version of it) as a paid or
+   freemium SSH/SFTP client, MCP server gateway, or remote access control plane.
+2. Bundling WizSSH (or a derivative work thereof) into another commercial
+   developer tool, IDE extension, platform engineering portal, or remote-access
+   suite distributed to third parties.
+
+Internal business use — including deploying and using WizSSH across your own
+engineering, DevOps, SRE, or security teams to manage your organization's
+infrastructure — is explicitly **permitted** and is **not** a Competing Use.
+
+### 3. Redistribution and Attribution
+
+If you distribute the Software or any modification or derivative work thereof to
+third parties (for a Permitted Purpose), you must:
+
+- Retain all copyright, patent, trademark, and attribution notices present in the
+  Software; and
+- Include a copy of this License with every copy or distribution.
+
+### 4. Patents
+
+Licensor grants you a patent license under any patent claims Licensor owns or
+controls that would necessarily be infringed by using or distributing the
+Software for a Permitted Purpose, ending automatically if you assert a patent
+claim against Licensor or any user alleging that the Software infringes a patent.
+
+### 5. Future Conversion to Apache License, Version 2.0
+
+On the **Change Date** for a given version of the Software, Licensor hereby
+grants you a license to that version of the Software under the **Apache License,
+Version 2.0** (https://www.apache.org/licenses/LICENSE-2.0). Until the Change
+Date, Sections 1 through 4 of this License govern.
+
+### 6. Disclaimer of Warranty and Limitation of Liability
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL LICENSOR BE
+LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

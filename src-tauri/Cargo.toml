@@ -1,0 +1,44 @@
+[package]
+name = "wizssh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+description = "AI-Safe Remote SSH/SFTP Workspace"
+
+[lib]
+name = "wizssh_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+toml.workspace = true
+async-trait.workspace = true
+
+# SSH / SFTP core (pure Rust via ring, zero OpenSSL/CMake pain on Windows)
+russh = { version = "0.54", default-features = false, features = ["ring", "flate2", "rsa"] }
+russh-sftp = "2.1"
+
+# Security, Policies, Diff, Snapshots, Audit & Local MCP Server
+globset = "0.4"
+regex = "1"
+zeroize = { version = "1.8", features = ["derive"] }
+similar = "2"
+dirs = "6"
+sha2 = "0.10"
+base64 = "0.22"
+rusqlite = { version = "0.35", features = ["bundled"] }
+axum = { version = "0.8", features = ["json"] }
+keyring = { version = "3.6", features = ["windows-native", "apple-native", "linux-native"] }

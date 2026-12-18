@@ -1,0 +1,13 @@
+[package]
+name = "wizssh-mcp-proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+description = "Lightweight stdio <-> local HTTP MCP bridge for WizSSH"
+
+[dependencies]
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+

@@ -1,0 +1,19 @@
+id = "locked"
+name = "Locked (Human Only)"
+environment = "locked"
+description = "Completely hidden from MCP / AI agents. Manual human GUI and terminal access only."
+mcp_visible = false
+allow_ai_writes = false
+require_break_glass_for_writes = true
+require_diff_on_write = true
+auto_snapshot_on_write = true
+
+[paths]
+read_paths = []
+write_paths = []
+deny_paths = ["/**"]
+
+[commands]
+auto_allow = []
+require_hitl = []
+hard_block = ["*"]

@@ -1,0 +1,17 @@
+<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="sw-ob-tile" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#150e24" />
+      <stop offset="100%" stop-color="#09070f" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#sw-ob-tile)" stroke="#6d28d9" stroke-width="1.8" />
+  <polygon points="10,45 20,40.5 44,40.5 54,45 32,49.5" fill="#4c1d95" stroke="#a78bfa" stroke-width="1.2" stroke-linejoin="round" />
+  <polygon points="18,41.5 23.5,24 31.5,31.5 31,42" fill="#8b5cf6" />
+  <polygon points="23.5,24 35,12.5 36.5,22 31.5,31.5" fill="#c4b5fd" />
+  <polygon points="35,12.5 48.5,16.5 36.5,22" fill="#ddd6fe" />
+  <polygon points="36.5,22 40.5,31.5 31.5,31.5" fill="#6d28d9" />
+  <polygon points="31.5,31.5 40.5,31.5 46,41.5 31,42" fill="#3b0764" />
+  <polygon points="18.8,37.8 45.2,37.8 46.2,41.2 17.8,41.2" fill="#a855f7" fill-opacity="0.88" />
+  <path d="M18 41.5L23.5 24L35 12.5L48.5 16.5L36.5 22L40.5 31.5L46 41.5" stroke="#ede9fe" stroke-opacity="0.55" stroke-width="1.1" stroke-linejoin="round" />
+</svg>

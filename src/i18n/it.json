@@ -1,0 +1,36 @@
+{
+  "app": {
+    "tagline": "Workspace Remoto AI-Safe",
+    "status": "Workspace SSH/SFTP multipiattaforma con Policy Engine e bridge MCP locale"
+  },
+  "sidebar": {
+    "environments": "Profili Accesso AI",
+    "testTargets": "Container SSH di Test",
+    "quickConnect": "Host SSH (~/.ssh/config)"
+  },
+  "toolbar": {
+    "aiLens": "Vista AI",
+    "breakGlass": "Break-Glass",
+    "unlockProd": "Consenti Modifiche (15m)",
+    "lockNow": "Blocca Ora",
+    "commandPalette": "Command Palette"
+  },
+  "explorer": {
+    "columnName": "Percorso / File",
+    "columnOwner": "Proprietario",
+    "columnPerms": "Permessi",
+    "columnAiAccess": "Verdetto Policy AI",
+    "verdict": {
+      "secret_blocked": "Secret Shield",
+      "out_of_scope": "Nascosto all'AI",
+      "read_only": "AI Solo Lettura",
+      "read_write": "AI Lettura + Diff HITL"
+    }
+  },
+  "status": {
+    "mcpStandby": "Bridge MCP: In attesa",
+    "aiIdle": "AI Pulse: In attesa",
+    "vitals": "Metriche Server",
+    "backendConnected": "Core Rust"
+  }
+}

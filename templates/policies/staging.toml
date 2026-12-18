@@ -1,0 +1,52 @@
+id = "staging"
+name = "Staging"
+environment = "staging"
+description = "Scoped read access to application and log directories; every write requires Diff, Snapshot and HITL approval."
+mcp_visible = true
+allow_ai_writes = true
+require_break_glass_for_writes = false
+require_diff_on_write = true
+auto_snapshot_on_write = true
+
+[paths]
+read_paths = ["/etc/nginx/**", "/var/log/**", "/opt/**", "/srv/**", "/var/www/**"]
+write_paths = ["/etc/nginx/sites-available/**", "/opt/**", "/srv/**"]
+deny_paths = [
+    "**/.env",
+    "**/.env.*",
+    "**/*.pem",
+    "**/*.key",
+    "**/*secret*",
+    "**/id_rsa*",
+    "**/id_ed25519*",
+    "/etc/shadow",
+    "/etc/shadow*",
+    "/etc/gshadow*",
+    "/etc/sudoers*",
+    "/root/.ssh/**",
+    "**/.ssh/**",
+    "**/.kube/config",
+    "**/.aws/**",
+    "**/.docker/config.json",
+    "**/.netrc",
+    "**/.pgpass",
+    "**/.git-credentials",
+    "**/*.p12",
+    "**/*.pfx",
+    "**/.htpasswd",
+]
+
+[commands]
+auto_allow = [
+    "ls", "stat", "df", "free", "uptime", "ps", "ss",
+    "systemctl status", "docker ps", "nginx -t"
+]
+require_hitl = [
+    "journalctl", "docker logs",
+    "systemctl reload", "systemctl restart", "docker compose up", "docker compose restart",
+    "mkdir", "mv", "cp", "sudo"
+]
+hard_block = [
+    "rm -rf /", "mkfs", "dd if=", "chmod 777",
+    "useradd", "usermod", "passwd", "curl | sh", "wget | sh"
+]
