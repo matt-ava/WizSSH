@@ -7,6 +7,7 @@
 [![License: FSL-1.1-Apache-2.0](https://img.shields.io/badge/License-FSL--1.1--Apache--2.0-blue.svg)](./LICENSE)
 [![Built with Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://v2.tauri.app/)
 [![Rust + React](https://img.shields.io/badge/Backend-Pure%20Rust-orange?logo=rust)](./Cargo.toml)
+[![WizSSH MCP server](https://glama.ai/mcp/servers/matt-ava/WizSSH/badges/score.svg)](https://glama.ai/mcp/servers/matt-ava/WizSSH)
 
 <p align="center">
   <img src="docs/media/demo-hero.gif" alt="WizSSH Workspace — Secret Shield, HITL Diff Approval, Health, Docker Map & Tamper-Evident Audit Trail" width="100%" />
