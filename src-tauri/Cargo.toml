@@ -35,7 +35,7 @@ russh-sftp = "2.1"
 globset = "0.4"
 regex = "1"
 zeroize = { version = "1.8", features = ["derive"] }
-similar = "2"
+similar = "3"
 dirs = "6"
 sha2 = "0.10"
 base64 = "0.22"
