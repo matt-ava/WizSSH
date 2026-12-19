@@ -4,10 +4,16 @@ on:
   release:
     types:
       - published
+  workflow_call:
+    inputs:
+      tag:
+        description: "Published GitHub release tag (e.g. v0.2.0) containing server.json and .mcpb"
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       tag:
-        description: "Published GitHub release tag (e.g. v0.1.1) containing server.json and .mcpb"
+        description: "Published GitHub release tag (e.g. v0.2.0) containing server.json and .mcpb"
         required: true
         type: string
 
@@ -27,7 +33,7 @@ jobs:
         id: meta
         run: |
           set -euo pipefail
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] || [ -n "${{ inputs.tag }}" ]; then
             TAG="${{ inputs.tag }}"
           else
             TAG="${{ github.event.release.tag_name }}"
