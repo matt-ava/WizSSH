@@ -4,6 +4,18 @@ All notable changes to **WizSSH** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-19
+
+### Added
+- **Quick `Pause AI` / `Resume AI` Kill Switch** in the active host sidebar card (instantly toggles a live session to `HUMAN-ONLY` and restores its host-configured profile, with full SHA-256 audit logging).
+- **MCPB Desktop Extension (`.mcpb`)** packaging (`wizssh-mcp-v0.1.1.mcpb`) with universal macOS + Windows + Linux `wizssh-mcp-proxy` binaries for one-click install in Claude Desktop and MCPB-compatible clients.
+- **Official MCP Registry (`io.github.matt-ava/wizssh`)** manifest (`server.json`) and automated OIDC release publishing workflow.
+- Automated `SHA256SUMS.txt` generation and single-draft release orchestration in CI.
+
+### Changed
+- **Hardened Host-Bound AI Safety Profiles**: removed the 4-button runtime profile switcher from the sidebar in favor of a compact 2×2 host action card (`Edit Host`, `Rules`, `Pause AI`, `Disconnect`); profile changes are now bound to *Edit Host* with live session sync and Rust-enforced no-escalation guard.
+- **Deduplicated Host Clicks**: clicking an already connected host in the sidebar or Command Palette now focuses the existing session tab instead of opening duplicate SSH connections.
+
 ## [0.1.0] - 2026-12-18
 
 ### Added

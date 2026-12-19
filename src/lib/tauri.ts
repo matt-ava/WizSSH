@@ -371,10 +371,10 @@ export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
       name: "WizSSH",
-      version: "0.1.0",
+      version: "0.1.1",
       platform: "browser-preview",
       arch: "web",
-      license: "Apache-2.0",
+      license: "MIT",
       mcp_status: "running",
     };
   }

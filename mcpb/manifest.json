@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "wizssh",
   "display_name": "WizSSH",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-Trust local MCP bridge to WizSSH desktop app — Secret Shield, HITL Diff approval & SHA-256 audit.",
   "long_description": "Connects Claude Desktop and MCPB-compatible AI clients to your running WizSSH desktop workspace over localhost (`127.0.0.1`).\n\nEvery AI tool call passes through WizSSH's Rust security engine: per-host AI safety profiles (`OPEN`, `SCOPED`, `STRICT`, `HUMAN-ONLY`), Secret Shield redaction, Human-in-the-Loop diff approvals, Break-Glass time-boxed escalation, automatic file snapshots, and a SHA-256 hash-chained audit trail.\n\nRequires the WizSSH desktop application (https://github.com/matt-ava/WizSSH/releases) running locally with the MCP server enabled.",
   "author": {
