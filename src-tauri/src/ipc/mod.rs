@@ -659,8 +659,15 @@ pub async fn set_session_environment(
         .await
         .map_err(|e| e.to_string())?;
     let prev_env = *sess.environment.read().await;
+    let base_env = *sess.base_environment.read().await;
     if prev_env == environment {
         return Ok(sess.summary().await);
+    }
+    if environment != EnvironmentTier::Locked && environment != base_env {
+        return Err(
+            "AI Access Profiles are bound to the host settings. Use Edit Host to change the host profile, or Pause/Resume AI for temporary Human-Only isolation."
+                .to_string(),
+        );
     }
 
     let escalated = profile_tier_rank(environment) > profile_tier_rank(prev_env);
@@ -1990,7 +1997,56 @@ pub async fn save_host_profile(
             .delete_secret(&format!("host:{}", prof.alias))
             .await;
     }
-    state.storage.upsert_host(prof).map_err(|e| e.to_string())
+    let saved = state.storage.upsert_host(prof).map_err(|e| e.to_string())?;
+
+    // Sync any open live session for this host alias so profile & folder overrides take effect immediately
+    for sess in state.sessions.sessions_by_alias(&saved.alias).await {
+        *sess.extra_read_paths.write().await = saved.extra_read_paths.clone();
+        *sess.extra_write_paths.write().await = saved.extra_write_paths.clone();
+        let prev_env = *sess.environment.read().await;
+        *sess.base_environment.write().await = saved.environment;
+        if prev_env != saved.environment {
+            let escalated =
+                profile_tier_rank(saved.environment) > profile_tier_rank(prev_env);
+            *sess.environment.write().await = saved.environment;
+            let pid = match saved.environment {
+                EnvironmentTier::Dev => "dev",
+                EnvironmentTier::Staging => "staging",
+                EnvironmentTier::Prod => "prod",
+                EnvironmentTier::Locked => "locked",
+            };
+            *sess.policy_id.write().await = pid.to_string();
+            sess.break_glass.write().await.revoke();
+            if saved.environment != EnvironmentTier::Dev {
+                sess.auto_approve.write().await.revoke();
+            }
+            let _ = state
+                .audit
+                .record(AuditEvent {
+                    id: Uuid::new_v4(),
+                    timestamp: Utc::now(),
+                    session_id: sess.session_id.clone(),
+                    host_alias: sess.host_alias.clone(),
+                    environment: saved.environment,
+                    actor: ActorOrigin::Human,
+                    action: "profile_change".into(),
+                    target: Some(format!("{prev_env:?} -> {:?}", saved.environment)),
+                    decision: if escalated {
+                        "escalated".into()
+                    } else {
+                        "restricted".into()
+                    },
+                    exit_code: Some(0),
+                    summary: Some(format!(
+                        "Host AI profile updated from {:?} to {:?} via Edit Host",
+                        prev_env, saved.environment
+                    )),
+                })
+                .await;
+        }
+    }
+
+    Ok(saved)
 }
 
 #[tauri::command]

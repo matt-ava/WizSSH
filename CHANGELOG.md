@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Standalone `wizssh-mcp-proxy` stdio bridge for MCP clients requiring stdio transport (e.g. Claude Desktop).
   - 30-second MCP Setup modal with copy-ready configs for Antigravity, Cursor, VS Code, Claude Code, and Claude Desktop, plus live `Test / Ping MCP` diagnostics.
 - **AI Access Profiles & Security Guardrails**:
-  - 4 runtime-switchable profiles: **Open**, **Scoped**, **Strict (Read-Only)**, and **Human-Only**.
+  - 4 color-coded per-host profiles: **Open**, **Scoped**, **Strict (Read-Only)**, and **Human-Only** (bound to each host configuration; editable via *Edit Host* with live session sync & audit logging).
   - **Secret Shield & DLP Redaction** with deny-first glob matching, symlink canonicalization, post-HITL TOCTOU verification, and secret masking across tool outputs, previews, shell history, and audit rows.
   - **AST Command Guard** splitting shell chains/pipelines, unwrapping `sudo`/`env`/`sh -c`, allowing safe read-only diagnostic chains and stdin-only pipe filters (`grep`, `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `tr`, safe `awk`, `jq`), separating read-only HITL commands from Break-Glass mutations on `Strict`, and hard-blocking destructive/injection patterns.
   - **HITL Diff & Command Approval Modal** with live command/content editing, pre-write rollback snapshots, taskbar/dock attention flash when unfocused, and 1-click **Approve & Auto-Approve** for `Open` sessions.

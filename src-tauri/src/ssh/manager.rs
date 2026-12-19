@@ -65,7 +65,7 @@ pub struct LiveSession {
     pub proxy_jump: Option<String>,
     auth_snapshot: RwLock<AuthMethod>,
     pub environment: RwLock<EnvironmentTier>,
-    pub base_environment: EnvironmentTier,
+    pub base_environment: RwLock<EnvironmentTier>,
     pub policy_id: RwLock<String>,
     pub extra_read_paths: RwLock<Vec<String>>,
     pub extra_write_paths: RwLock<Vec<String>>,
@@ -96,7 +96,7 @@ impl LiveSession {
             proxy_jump: self.proxy_jump.clone(),
             disconnected: self.client.is_closed(),
             environment: *self.environment.read().await,
-            base_environment: self.base_environment,
+            base_environment: *self.base_environment.read().await,
             policy_id: self.policy_id.read().await.clone(),
             extra_read_paths: self.extra_read_paths.read().await.clone(),
             extra_write_paths: self.extra_write_paths.read().await.clone(),
@@ -236,7 +236,7 @@ impl SessionManager {
             proxy_jump,
             auth_snapshot: RwLock::new(auth),
             environment: RwLock::new(environment),
-            base_environment: environment,
+            base_environment: RwLock::new(environment),
             policy_id: RwLock::new(policy_id),
             extra_read_paths: RwLock::new(Vec::new()),
             extra_write_paths: RwLock::new(Vec::new()),
@@ -345,7 +345,7 @@ impl SessionManager {
             proxy_jump: old.proxy_jump.clone(),
             auth_snapshot: RwLock::new(auth),
             environment: RwLock::new(env),
-            base_environment: old.base_environment,
+            base_environment: RwLock::new(*old.base_environment.read().await),
             policy_id: RwLock::new(policy_id),
             extra_read_paths: RwLock::new(extra_read),
             extra_write_paths: RwLock::new(extra_write),
@@ -452,6 +452,16 @@ impl SessionManager {
     pub async fn active_session(&self) -> Option<Arc<LiveSession>> {
         let id = self.active_session_id.read().await.clone()?;
         self.sessions.read().await.get(&id).cloned()
+    }
+
+    pub async fn sessions_by_alias(&self, alias: &str) -> Vec<Arc<LiveSession>> {
+        self.sessions
+            .read()
+            .await
+            .values()
+            .filter(|s| s.host_alias == alias)
+            .cloned()
+            .collect()
     }
 
     pub async fn update_context(

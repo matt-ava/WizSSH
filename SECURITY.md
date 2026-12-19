@@ -10,13 +10,13 @@ WizSSH is engineered to let local AI coding agents (Claude Code, Claude Desktop,
 - Every `/mcp` JSON-RPC call requires a **Bearer token** stored in the OS Keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service) and verified with a **constant-time comparison**.
 - The optional stdio bridge (`wizssh-mcp-proxy`) likewise rejects non-loopback target URLs.
 
-### 2. AI Access Profiles & Runtime Isolation
-Every SSH host and active session is governed by one of four profiles (`Open`, `Scoped`, `Strict`, `Human-Only`):
+### 2. Per-Host AI Access Profiles & Isolation
+Every SSH host and active session is governed by one of four profiles (`Open`, `Scoped`, `Strict`, `Human-Only`) bound to the host configuration:
 - **`Human-Only` (`locked`)**: Completely hidden from MCP (`get_workspace_context`, `list_available_hosts`, `connect_saved_host`, and all tools/resources).
 - **`Strict` (`prod`)**: AI strictly Read-Only on approved paths; read-only diagnostics work without Break-Glass, while writes and mutating/privileged actions remain locked unless an explicit human **Break-Glass timer** is active.
 - **`Scoped` (`staging`)**: Restricted read scope; edits and mutating commands require human approval.
 - **`Open` (`dev`)**: Broad diagnostic reads with **Secret Shield** always enforced; edits and state-changing commands require Human-in-the-Loop (HITL) approval (with optional timed Fast Auto-Approve that never bypasses Secret Shield, `hard_block`, `sudo`, or pre-write snapshots).
-- Only the human operator in the desktop UI can switch runtime AI profiles, activate Break-Glass timers, or enable Auto-Approve; raising permissions requires explicit confirmation and is logged to the audit trail.
+- AI Access Profiles are bound to each host's configuration and cannot be escalated from the session sidebar or by MCP clients. In-session controls only allow temporary **Pause AI** (`Human-Only` restriction, resuming only back to the host's configured profile) or audited, time-boxed **Break-Glass** / **Auto-Approve** windows; changing a host's base profile requires editing the host settings (with confirmation when raising permissions, logged to the audit trail).
 
 ### 3. Secret Shield, Canonicalization & TOCTOU Protection
 - **Deny-first precedence**: Glob rules matching `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `/etc/shadow*`, `/etc/sudoers*`, `.ssh/**`, `.aws/**`, `.kube/config`, `.docker/config.json`, etc. are evaluated case-insensitively before any allow rule.

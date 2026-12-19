@@ -27,14 +27,14 @@ Giving an AI coding agent raw SSH credentials (or an unrestricted SSH MCP server
 | Built-in Local MCP Bridge (`127.0.0.1` + Bearer Auth) | ✅ | ❌ | ✅ |
 | **Secret Shield** (`.env`, keys, shadow/sudoers blocked) | ❌ | N/A | ✅ |
 | **HITL Diff & Command Approval** + Pre-Write Snapshots | ❌ | N/A | ✅ |
-| **Runtime AI Access Profiles** (`Open` / `Scoped` / `Strict` / `Human-Only`) | ❌ | N/A | ✅ |
+| **Per-Host AI Access Profiles** (`Open` / `Scoped` / `Strict` / `Human-Only`) | ❌ | N/A | ✅ |
 | **Tamper-Evident SHA-256 Audit Trail** (CSV / JSONL / MD / `.sh`) | ❌ | Basic logs | ✅ |
 
 ---
 
 ## AI Access Profiles, Secret Shield & HITL Approval
 
-- **4 Color-Coded AI Access Profiles (Switchable at Runtime)**:
+- **4 Color-Coded AI Access Profiles (Bound to Each Host)**:
   - **Open (`dev`)**: AI reads freely (Secret Shield always ON) and proposes edits with HITL confirmation — plus optional timed/session **Fast Auto-Approve** (from the top bar or directly inside the HITL popup) that never bypasses Secret Shield, `hard_block`, `sudo`, or pre-write snapshots.
   - **Scoped (`staging`)**: AI inspects approved folders only; writes require Diff + Snapshot + HITL approval.
   - **Strict (`prod`)**: AI Read-Only by default (structured triage tools and pure read-only diagnostic chains work smoothly without Break-Glass; read-only HITL commands prompt normally); file writes, container mutations, and privileged commands unlock only during a timed **Break-Glass** window (`15m / 30m / 1h / 2h` + instant `Revoke`).

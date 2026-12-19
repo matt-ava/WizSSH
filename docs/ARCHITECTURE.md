@@ -19,7 +19,7 @@ flowchart LR
 ## Workspace Structure
 
 - **`src/`** — React 19 + TypeScript + Tailwind v4 frontend:
-  - `App.tsx`, `stores/useWorkspaceStore.ts`, `lib/tauri.ts`: multi-session workspace, sidebar host inventory, runtime AI profile switcher, OPEN Fast Auto-Approve & STRICT Break-Glass timers, foreground auto-reconnect, AI Activity Pulse, HITL modal queue.
+  - `App.tsx`, `stores/useWorkspaceStore.ts`, `lib/tauri.ts`: multi-session workspace, sidebar host inventory & compact Host Settings card, OPEN Fast Auto-Approve & STRICT Break-Glass timers, foreground auto-reconnect, AI Activity Pulse, HITL modal queue.
   - `components/explorer/FileExplorer.tsx` & `components/editor/QuickEditorModal.tsx`: virtualized SFTP browser, background bounded folder size calculation (`du -sk`), AI Permissions column (`AI Col`), CodeMirror 6 editor with diff & 1-click snapshot rollback.
   - `components/monitor/ServerHealthView.tsx`: single-shot remote triage (CPU, load, RAM/Swap, disks/inodes, systemd units, listening ports, zombie & anomaly detection).
   - `components/docker/DockerStandaloneView.tsx`: Docker topology graph (`Containers ↔ Networks & Storage`) with safe inspection & HITL-gated container actions.

@@ -20,7 +20,9 @@ import {
   forgetKnownHost,
   getSavedHostSecret,
   isTauriRuntime,
+  listAuditEvents,
   listSavedHosts,
+  listSessions,
   saveHostProfile,
   sshConnect,
   type AuthMethod,
@@ -57,8 +59,11 @@ export function ConnectDialog() {
     showConnectModal,
     connectPrefill,
     closeConnectModal,
+    sessions,
+    setSessions,
     upsertSession,
     setSavedHosts,
+    setAuditEvents,
   } = useWorkspaceStore();
 
   const [alias, setAlias] = useState("");
@@ -366,10 +371,29 @@ export function ConnectDialog() {
       setError("Hostname and User are required.");
       return;
     }
+    const finalAlias = alias.trim() || `${user.trim()}@${hostname.trim()}`;
+    const openMatch = sessions.find((s) => s.host_alias === finalAlias);
+    if (
+      openMatch &&
+      ENV_STYLES[env].rank > ENV_STYLES[openMatch.environment].rank
+    ) {
+      const ok = window.confirm(
+        `Raise AI permissions on open session "${finalAlias}" from ${ENV_STYLES[openMatch.environment].name} to ${ENV_STYLES[env].name}? This change takes effect immediately and is recorded in the Audit Trail.`
+      );
+      if (!ok) return;
+    }
     setLoading(true);
     setError(null);
     try {
       await persistHostProfile();
+      if (openMatch) {
+        const [freshSessions, freshAudit] = await Promise.all([
+          listSessions(),
+          listAuditEvents(200),
+        ]);
+        setSessions(freshSessions);
+        setAuditEvents(freshAudit);
+      }
       closeConnectModal();
     } catch (err) {
       setError(String(err));

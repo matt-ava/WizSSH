@@ -13,6 +13,8 @@ import {
   Lock,
   LogOut,
   Moon,
+  Pause,
+  Play,
   Plus,
   Radio,
   RefreshCw,
@@ -1162,112 +1164,175 @@ export function App() {
         <aside className="flex w-60 shrink-0 flex-col border-r bg-surface p-2.5 overflow-y-auto">
           {activeSession && (
             <>
-              {/* Clean Active Session Summary Card + Runtime AI Profile Switcher */}
+              {/* Compact Active Host Summary Card (Profile bound to Host Settings) */}
               <div className="mb-3 rounded-md border bg-surface-elevated/40 p-2.5 space-y-2">
                 {(() => {
                   const envStyle = ENV_STYLES[activeSession.environment];
-                  const handleSwitchProfile = (nextEnv: EnvironmentTier) => {
-                    if (nextEnv === activeSession.environment) return;
-                    const escalating =
-                      ENV_STYLES[nextEnv].rank >
-                      ENV_STYLES[activeSession.environment].rank;
-                    if (
-                      escalating &&
-                      !window.confirm(
-                        `Raise AI permissions on "${activeSession.host_alias}" from ${envStyle.name} to ${ENV_STYLES[nextEnv].name}? This change is recorded in the Audit Trail.`
-                      )
-                    ) {
-                      return;
-                    }
+                  const baseEnv =
+                    activeSession.base_environment ?? activeSession.environment;
+                  const isAiPaused =
+                    activeSession.environment === "locked" &&
+                    baseEnv !== "locked";
+                  const isBaseLocked = baseEnv === "locked";
+                  const handleTogglePauseAi = () => {
+                    if (isBaseLocked) return;
+                    const nextEnv = isAiPaused ? baseEnv : "locked";
                     void setSessionEnvironment(
                       activeSession.session_id,
                       nextEnv
-                    ).then((updated) => {
-                      upsertSession(updated);
-                      refreshAudit();
+                    )
+                      .then((updated) => {
+                        upsertSession(updated);
+                        refreshAudit();
+                      })
+                      .catch(() => {});
+                  };
+                  const savedMatch = savedHosts.find(
+                    (h) => h.alias === activeSession.host_alias
+                  );
+                  const openEditActiveHost = () => {
+                    openConnectModal({
+                      mode: "edit",
+                      alias: activeSession.host_alias,
+                      hostname: savedMatch?.hostname ?? activeSession.hostname,
+                      port: savedMatch?.port ?? activeSession.port,
+                      user: savedMatch?.user ?? activeSession.user,
+                      identity_file: savedMatch?.key_path ?? null,
+                      proxy_jump:
+                        savedMatch?.proxy_jump ??
+                        activeSession.proxy_jump ??
+                        null,
+                      inferred_env: savedMatch?.environment ?? baseEnv,
+                      auth_kind: savedMatch?.auth_kind,
+                      has_saved_secret: savedMatch?.has_saved_secret ?? false,
+                      extra_read_paths:
+                        savedMatch?.extra_read_paths ??
+                        activeSession.extra_read_paths,
+                      extra_write_paths:
+                        savedMatch?.extra_write_paths ??
+                        activeSession.extra_write_paths,
                     });
                   };
+                  const overrideCount =
+                    activeSession.extra_read_paths.length +
+                    activeSession.extra_write_paths.length;
                   return (
                     <>
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-mono text-xs font-semibold truncate">
-                          {activeSession.host_alias}
-                        </span>
-                        <span
-                          className={cn(
-                            "rounded border px-1.5 py-0.5 text-[9px] font-semibold uppercase shrink-0",
-                            envStyle.badge
-                          )}
-                          title={`Active AI Access Profile: ${envStyle.name}`}
-                        >
-                          {envStyle.label}
-                        </span>
-                      </div>
-                      <p className="text-[10px] text-muted leading-snug">
-                        {activeSession.environment === "prod" &&
-                        activeSession.break_glass_expires_at
-                          ? "Break-Glass ON: AI can propose Diffs (HITL)."
-                          : activeSession.environment === "dev" &&
-                              activeSession.auto_approve_active
-                            ? activeSession.auto_approve_scope ===
-                              "files_and_commands"
-                              ? "Auto-Approve ON (Files + Cmds): Secret Shield, hard_block & sudo stay protected."
-                              : "Auto-Approve ON (Files only): snapshots & Secret Shield stay active."
-                            : envStyle.summary}
-                      </p>
-                      {(activeSession.extra_read_paths.length > 0 ||
-                        activeSession.extra_write_paths.length > 0) && (
-                        <div className="font-mono text-[10px] text-primary">
-                          +
-                          {activeSession.extra_read_paths.length +
-                            activeSession.extra_write_paths.length}{" "}
-                          host folder override(s)
+                      <div className="space-y-0.5">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span
+                            className="font-mono text-[10.5px] text-foreground truncate"
+                            title={`${activeSession.user}@${activeSession.hostname}:${activeSession.port}`}
+                          >
+                            {activeSession.user}@{activeSession.hostname}
+                            {activeSession.port !== 22
+                              ? `:${activeSession.port}`
+                              : ""}
+                          </span>
+                          <span
+                            className={cn(
+                              "rounded border px-1.5 py-0.5 text-[9px] font-semibold uppercase shrink-0",
+                              envStyle.badge
+                            )}
+                            title={
+                              isAiPaused
+                                ? `AI paused for this session (Host profile: ${ENV_STYLES[baseEnv].name})`
+                                : `Host AI Access Profile: ${envStyle.name} (change in Edit Host)`
+                            }
+                          >
+                            {isAiPaused ? "AI PAUSED" : envStyle.label}
+                          </span>
                         </div>
+                        {activeSession.proxy_jump && (
+                          <div className="font-mono text-[9.5px] text-muted truncate">
+                            via {activeSession.proxy_jump}
+                          </div>
+                        )}
+                      </div>
+
+                      <p className="text-[10px] text-muted leading-snug">
+                        {isAiPaused
+                          ? `AI paused (Human-Only). Resume anytime to restore ${ENV_STYLES[baseEnv].label}.`
+                          : activeSession.environment === "prod" &&
+                              activeSession.break_glass_expires_at
+                            ? "Break-Glass ON: AI can propose Diffs (HITL)."
+                            : activeSession.environment === "dev" &&
+                                activeSession.auto_approve_active
+                              ? activeSession.auto_approve_scope ===
+                                "files_and_commands"
+                                ? "Auto-Approve ON (Files + Cmds): Secret Shield, hard_block & sudo stay protected."
+                                : "Auto-Approve ON (Files only): snapshots & Secret Shield stay active."
+                              : envStyle.summary}
+                      </p>
+
+                      {overrideCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={openEditActiveHost}
+                          className="block font-mono text-[10px] text-primary hover:underline cursor-pointer"
+                          title="Edit per-host folder overrides and AI profile"
+                        >
+                          +{overrideCount} host folder override(s)
+                        </button>
                       )}
 
-                      <div className="space-y-1 pt-0.5">
-                        <span className="block text-[9px] font-medium uppercase tracking-wider text-muted">
-                          Runtime AI Profile
-                        </span>
-                        <div className="grid grid-cols-2 gap-1">
-                          {(
-                            ["dev", "staging", "prod", "locked"] as EnvironmentTier[]
-                          ).map((tier) => {
-                            const st = ENV_STYLES[tier];
-                            const isActive = activeSession.environment === tier;
-                            return (
-                              <button
-                                key={tier}
-                                type="button"
-                                onClick={() => handleSwitchProfile(tier)}
-                                title={st.summary}
-                                className={cn(
-                                  "flex items-center gap-1 rounded border px-1.5 py-1 text-[9.5px] font-medium tracking-tight whitespace-nowrap cursor-pointer transition-colors",
-                                  isActive
-                                    ? cn(st.badge, "ring-1 ring-inset font-semibold")
-                                    : "border-border bg-background text-muted hover:text-foreground"
-                                )}
-                              >
-                                <span
-                                  className={cn("h-1.5 w-1.5 rounded-full shrink-0", st.dot)}
-                                />
-                                <span>{st.label}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 pt-0.5">
+                      <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={openEditActiveHost}
+                          title="Edit host settings, credentials, folder overrides & AI Access Profile"
+                          className="flex items-center justify-center gap-1 rounded border bg-background px-2 py-1 text-[10px] text-muted hover:text-foreground cursor-pointer whitespace-nowrap"
+                        >
+                          <Edit3 className="h-3 w-3 shrink-0" />
+                          Edit Host
+                        </button>
                         <button
                           type="button"
                           onClick={() =>
                             setShowPolicyModal(true, activeSession.environment)
                           }
-                          className="flex-1 flex items-center justify-center gap-1 rounded border bg-background px-2 py-1 text-[10px] text-muted hover:text-foreground cursor-pointer whitespace-nowrap"
+                          title="Inspect AI Access Profile & Secret Shield rules"
+                          className="flex items-center justify-center gap-1 rounded border bg-background px-2 py-1 text-[10px] text-muted hover:text-foreground cursor-pointer whitespace-nowrap"
                         >
                           <SlidersHorizontal className="h-3 w-3 shrink-0" />
-                          Inspect Rules
+                          Rules
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBaseLocked}
+                          onClick={handleTogglePauseAi}
+                          title={
+                            isBaseLocked
+                              ? "Host profile is Human-Only — change in Edit Host"
+                              : isAiPaused
+                                ? `Resume AI access (${ENV_STYLES[baseEnv].label})`
+                                : "Temporarily switch this session to Human-Only (hide from MCP/AI)"
+                          }
+                          className={cn(
+                            "flex items-center justify-center gap-1 rounded border px-2 py-1 text-[10px] whitespace-nowrap transition-colors",
+                            isBaseLocked
+                              ? "border-border/60 bg-background/50 text-muted/60 cursor-not-allowed"
+                              : isAiPaused
+                                ? "border-amber-500/45 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 cursor-pointer font-medium"
+                                : "border-border bg-background text-muted hover:text-foreground cursor-pointer"
+                          )}
+                        >
+                          {isBaseLocked ? (
+                            <>
+                              <Lock className="h-3 w-3 shrink-0" />
+                              AI Locked
+                            </>
+                          ) : isAiPaused ? (
+                            <>
+                              <Play className="h-3 w-3 shrink-0" />
+                              Resume AI
+                            </>
+                          ) : (
+                            <>
+                              <Pause className="h-3 w-3 shrink-0" />
+                              Pause AI
+                            </>
+                          )}
                         </button>
                         <button
                           type="button"
