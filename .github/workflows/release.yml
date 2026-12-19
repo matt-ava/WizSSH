@@ -287,12 +287,15 @@ jobs:
             --jq '"Published \(.tag_name) -> \(.html_url)"'
 
       - name: Update Homebrew Cask tap (if HOMEBREW_TAP_TOKEN configured)
-        if: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ needs.create-release.outputs.version }}
         run: |
           set -euo pipefail
+          if [ -z "${TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN not set; skipping Homebrew tap update."
+            exit 0
+          fi
           ARM_SHA=$(shasum -a 256 "release-assets/WizSSH_${VERSION}_aarch64.dmg" | awk '{print $1}')
           INTEL_SHA=$(shasum -a 256 "release-assets/WizSSH_${VERSION}_x64.dmg" | awk '{print $1}')
           git clone "https://x-access-token:${TAP_TOKEN}@github.com/matt-ava/homebrew-tap.git" homebrew-tap
