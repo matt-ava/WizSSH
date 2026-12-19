@@ -1,0 +1,47 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.matt-ava/wizssh",
+  "title": "WizSSH",
+  "description": "Native SSH/SFTP workspace with a local Zero-Trust MCP firewall, Secret Shield, HITL Diff & audit.",
+  "version": "0.1.0",
+  "websiteUrl": "https://github.com/matt-ava/WizSSH",
+  "repository": {
+    "url": "https://github.com/matt-ava/WizSSH",
+    "source": "github",
+    "id": "1502285125"
+  },
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/matt-ava/WizSSH/main/src-tauri/icons/128x128@2x.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "256x256"
+      ]
+    }
+  ],
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/matt-ava/WizSSH/releases/download/v0.1.0/wizssh-mcp-v0.1.0.mcpb",
+      "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "WIZSSH_MCP_URL",
+          "description": "Loopback MCP endpoint exposed by the running WizSSH desktop application.",
+          "default": "http://127.0.0.1:38471/mcp",
+          "isRequired": true,
+          "isSecret": false
+        },
+        {
+          "name": "WIZSSH_MCP_TOKEN",
+          "description": "Local Bearer token copied from WizSSH -> MCP Config.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

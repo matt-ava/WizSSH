@@ -1,0 +1,152 @@
+{
+  "manifest_version": "0.3",
+  "name": "wizssh",
+  "display_name": "WizSSH",
+  "version": "0.1.0",
+  "description": "Zero-Trust local MCP bridge to WizSSH desktop app — Secret Shield, HITL Diff approval & SHA-256 audit.",
+  "long_description": "Connects Claude Desktop and MCPB-compatible AI clients to your running WizSSH desktop workspace over localhost (`127.0.0.1`).\n\nEvery AI tool call passes through WizSSH's Rust security engine: per-host AI safety profiles (`OPEN`, `SCOPED`, `STRICT`, `HUMAN-ONLY`), Secret Shield redaction, Human-in-the-Loop diff approvals, Break-Glass time-boxed escalation, automatic file snapshots, and a SHA-256 hash-chained audit trail.\n\nRequires the WizSSH desktop application (https://github.com/matt-ava/WizSSH/releases) running locally with the MCP server enabled.",
+  "author": {
+    "name": "matt-ava",
+    "url": "https://github.com/matt-ava"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/matt-ava/WizSSH.git"
+  },
+  "homepage": "https://github.com/matt-ava/WizSSH",
+  "documentation": "https://github.com/matt-ava/WizSSH#readme",
+  "support": "https://github.com/matt-ava/WizSSH/issues",
+  "icon": "icon.png",
+  "license": "MIT",
+  "keywords": [
+    "ssh",
+    "sftp",
+    "devops",
+    "security",
+    "firewall",
+    "docker",
+    "audit",
+    "mcp"
+  ],
+  "compatibility": {
+    "claude_desktop": ">=0.10.0",
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ]
+  },
+  "server": {
+    "type": "binary",
+    "entry_point": "server/wizssh-mcp-proxy-darwin",
+    "mcp_config": {
+      "command": "${__dirname}/server/wizssh-mcp-proxy-darwin",
+      "args": [],
+      "env": {
+        "WIZSSH_MCP_URL": "${user_config.mcp_url}",
+        "WIZSSH_MCP_TOKEN": "${user_config.mcp_token}"
+      },
+      "platform_overrides": {
+        "darwin": {
+          "command": "${__dirname}/server/wizssh-mcp-proxy-darwin"
+        },
+        "win32": {
+          "command": "${__dirname}/server/wizssh-mcp-proxy-win32.exe"
+        },
+        "linux": {
+          "command": "${__dirname}/server/wizssh-mcp-proxy-linux"
+        }
+      }
+    }
+  },
+  "user_config": {
+    "mcp_url": {
+      "type": "string",
+      "title": "WizSSH Local MCP URL",
+      "description": "Loopback MCP endpoint shown in WizSSH -> MCP Config (default: http://127.0.0.1:38471/mcp).",
+      "default": "http://127.0.0.1:38471/mcp",
+      "required": true
+    },
+    "mcp_token": {
+      "type": "string",
+      "title": "WizSSH Session Token",
+      "description": "Local Bearer token copied from WizSSH -> MCP Config.",
+      "sensitive": true,
+      "required": true
+    }
+  },
+  "tools": [
+    {
+      "name": "get_workspace_context",
+      "description": "Inspect connected SSH sessions, active host, and effective AI safety profiles."
+    },
+    {
+      "name": "list_available_hosts",
+      "description": "List saved SSH host profiles with their configured AI safety profile."
+    },
+    {
+      "name": "connect_saved_host",
+      "description": "Connect to a saved SSH host profile (subject to policy and HITL approval)."
+    },
+    {
+      "name": "reconnect_session",
+      "description": "Reconnect a dropped SSH session."
+    },
+    {
+      "name": "list_directory",
+      "description": "List files and directories on a remote host via SFTP."
+    },
+    {
+      "name": "read_file",
+      "description": "Read a remote file with Secret Shield filtering and secret redaction."
+    },
+    {
+      "name": "search_files",
+      "description": "Search remote file contents within policy boundaries."
+    },
+    {
+      "name": "get_logs",
+      "description": "Read and tail remote application or system logs safely."
+    },
+    {
+      "name": "propose_file_edit",
+      "description": "Propose a remote file edit with side-by-side HITL diff approval and automatic snapshot."
+    },
+    {
+      "name": "execute_command",
+      "description": "Run a shell command on a remote host through the Zero-Trust command guard."
+    },
+    {
+      "name": "list_snapshots",
+      "description": "List pre-edit file snapshots captured on a remote host."
+    },
+    {
+      "name": "rollback_file",
+      "description": "Restore a remote file to a previously captured snapshot."
+    },
+    {
+      "name": "get_system_health",
+      "description": "Inspect remote CPU, memory, disk, and uptime telemetry."
+    },
+    {
+      "name": "get_docker_overview",
+      "description": "List Docker containers and status on a remote host."
+    },
+    {
+      "name": "docker_inspect_safe",
+      "description": "Inspect Docker container metadata with secret environment values redacted."
+    },
+    {
+      "name": "get_docker_stats",
+      "description": "Read live CPU and memory usage for Docker containers."
+    },
+    {
+      "name": "get_service_status",
+      "description": "Inspect systemd service status on a remote host."
+    },
+    {
+      "name": "docker_container_action",
+      "description": "Start, stop, or restart a Docker container with policy and HITL enforcement."
+    }
+  ]
+}

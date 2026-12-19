@@ -10,7 +10,63 @@ permissions:
   contents: write
 
 jobs:
+  create-release:
+    name: Create Draft Release
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+      version: ${{ steps.release.outputs.version }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create or reuse single Draft Release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          TAG="v${VERSION}"
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "${TAG}" ]; then
+            echo "Error: pushed tag (${GITHUB_REF_NAME}) does not match src-tauri/tauri.conf.json version (${TAG})." >&2
+            exit 1
+          fi
+
+          EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1 || true)
+
+          if [ -n "${EXISTING_ID}" ]; then
+            RELEASE_ID="${EXISTING_ID}"
+            echo "Reusing existing release ${TAG} (id=${RELEASE_ID})"
+          else
+            BODY=$(cat <<EOF
+          Cross-platform desktop installers for WizSSH ${TAG}, including:
+          - Native installers for macOS (Apple Silicon & Intel), Windows (NSIS & MSI), and Linux (AppImage & deb) with bundled \`wizssh-mcp-proxy\`
+          - Universal \`wizssh-mcp-${TAG}.mcpb\` Desktop Extension bundle (macOS universal, Windows x64, Linux x64)
+          - \`server.json\` manifest for the Official MCP Registry (\`io.github.matt-ava/wizssh\`)
+          - \`SHA256SUMS.txt\` checksums for all release artifacts
+          EOF
+            )
+            RELEASE_ID=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="${TAG}" \
+              -f target_commitish="${GITHUB_SHA}" \
+              -f name="WizSSH ${TAG}" \
+              -f body="${BODY}" \
+              -F draft=true \
+              -F prerelease=false \
+              --jq '.id')
+            echo "Created single draft release ${TAG} (id=${RELEASE_ID})"
+          fi
+
+          echo "release_id=${RELEASE_ID}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag_name=${TAG}" >> "${GITHUB_OUTPUT}"
+
   publish-tauri:
+    name: Build (${{ matrix.target }})
+    needs: create-release
     strategy:
       fail-fast: false
       matrix:
@@ -65,14 +121,137 @@ jobs:
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
           Copy-Item "target-proxy/${{ matrix.target }}/release/wizssh-mcp-proxy.exe" "src-tauri/binaries/wizssh-mcp-proxy-${{ matrix.target }}.exe"
 
-      - name: Build & bundle Tauri installers
+      - name: Upload wizssh-mcp-proxy binary for MCPB packaging
+        uses: actions/upload-artifact@v4
+        with:
+          name: wizssh-mcp-proxy-${{ matrix.target }}
+          path: src-tauri/binaries/wizssh-mcp-proxy-${{ matrix.target }}*
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Build & upload Tauri installers to Draft Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v__VERSION__
-          releaseName: "WizSSH v__VERSION__"
-          releaseBody: "Cross-platform desktop installers for WizSSH (including the bundled `wizssh-mcp-proxy` stdio bridge)."
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          retryAttempts: 2
           args: --target ${{ matrix.target }} --config '{"bundle":{"externalBin":["binaries/wizssh-mcp-proxy"]}}'
+
+  finalize-release:
+    name: Package MCPB & Publish SHA256SUMS
+    needs:
+      - create-release
+      - publish-tauri
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download wizssh-mcp-proxy binaries from all platforms
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wizssh-mcp-proxy-*
+          path: proxy-artifacts
+          merge-multiple: true
+
+      - name: Package universal .mcpb Desktop Extension & render release server.json
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+          TAG: ${{ needs.create-release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p mcpb-staging/server
+
+          lipo -create \
+            proxy-artifacts/wizssh-mcp-proxy-aarch64-apple-darwin \
+            proxy-artifacts/wizssh-mcp-proxy-x86_64-apple-darwin \
+            -output mcpb-staging/server/wizssh-mcp-proxy-darwin
+          chmod +x mcpb-staging/server/wizssh-mcp-proxy-darwin
+
+          cp proxy-artifacts/wizssh-mcp-proxy-x86_64-unknown-linux-gnu mcpb-staging/server/wizssh-mcp-proxy-linux
+          chmod +x mcpb-staging/server/wizssh-mcp-proxy-linux
+
+          cp proxy-artifacts/wizssh-mcp-proxy-x86_64-pc-windows-msvc.exe mcpb-staging/server/wizssh-mcp-proxy-win32.exe
+          cp src-tauri/icons/128x128@2x.png mcpb-staging/icon.png
+
+          python3 - <<'PY'
+          import json, os
+          with open("mcpb/manifest.json", "r", encoding="utf-8") as f:
+              manifest = json.load(f)
+          manifest["version"] = os.environ["VERSION"]
+          with open("mcpb-staging/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          PY
+
+          MCPB_FILE="wizssh-mcp-${TAG}.mcpb"
+          (cd mcpb-staging && zip -r "../${MCPB_FILE}" manifest.json icon.png server)
+          MCPB_SHA256=$(shasum -a 256 "${MCPB_FILE}" | awk '{print $1}')
+          echo "Packaged ${MCPB_FILE} (sha256=${MCPB_SHA256})"
+
+          MCPB_SHA256="${MCPB_SHA256}" python3 - <<'PY'
+          import json, os
+          repo = os.environ["GITHUB_REPOSITORY"]
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          sha256 = os.environ["MCPB_SHA256"]
+
+          with open("server.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          data["version"] = version
+          data["packages"][0]["identifier"] = f"https://github.com/{repo}/releases/download/{tag}/wizssh-mcp-{tag}.mcpb"
+          data["packages"][0]["fileSha256"] = sha256
+
+          with open("release-server.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          PY
+
+      - name: Upload MCPB, server.json & generate SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          TAG: ${{ needs.create-release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+
+          upload_asset() {
+            local file_path="$1"
+            local asset_name="$2"
+            local content_type="$3"
+
+            local existing_asset_id
+            existing_asset_id=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100" \
+              --jq ".[] | select(.name == \"${asset_name}\") | .id" | head -n 1 || true)
+            if [ -n "${existing_asset_id}" ]; then
+              gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${existing_asset_id}"
+            fi
+
+            curl --fail --silent --show-error -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Content-Type: ${content_type}" \
+              --data-binary "@${file_path}" \
+              "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${asset_name}" \
+              > /dev/null
+            echo "Uploaded ${asset_name}"
+          }
+
+          upload_asset "wizssh-mcp-${TAG}.mcpb" "wizssh-mcp-${TAG}.mcpb" "application/zip"
+          upload_asset "release-server.json" "server.json" "application/json"
+
+          mkdir -p release-assets
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100" \
+            --jq '.[] | select(.name != "SHA256SUMS.txt") | "\(.id)\t\(.name)"' \
+            | while IFS=$'\t' read -r asset_id asset_name; do
+                echo "Downloading ${asset_name} for checksum..."
+                curl --fail --location --silent --show-error \
+                  -H "Authorization: Bearer ${GH_TOKEN}" \
+                  -H "Accept: application/octet-stream" \
+                  "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" \
+                  -o "release-assets/${asset_name}"
+              done
+
+          (cd release-assets && LC_ALL=C shasum -a 256 * > ../SHA256SUMS.txt)
+          cat SHA256SUMS.txt
+          upload_asset "SHA256SUMS.txt" "SHA256SUMS.txt" "text/plain"
