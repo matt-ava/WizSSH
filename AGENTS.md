@@ -33,7 +33,7 @@ Never weaken or bypass these invariants when adding features:
 ## 3. UI & Product Conventions
 
 - **Terminology**: Use `Profile` (not `Env`) consistently across UI labels, tooltips, and audit exports.
-- **Active Host Sidebar Card**: Compact 2×2 action grid (`Edit Host`, `Rules`, `Pause AI` ↔ `Resume AI`, `Disconnect`). Do not reintroduce a 4-button runtime profile switcher.
+- **Active Host Sidebar Card**: Single-row action bar (`Edit Host`, `Pause AI` ↔ `Resume AI`, `Disconnect` icon) with the profile badge clickable to inspect profile rules. Do not reintroduce a duplicate `Rules` button or 4-button runtime profile switcher.
 - **Session Deduplication**: Clicking an already connected host in the sidebar or Command Palette must focus its existing tab rather than opening a duplicate SSH connection.
 - **MCP Tool Parity**: Whenever adding, renaming, or removing MCP tools in `src-tauri/src/mcp/mod.rs`, update the tool list in `mcpb/manifest.json` to keep exact 1-to-1 parity.
 

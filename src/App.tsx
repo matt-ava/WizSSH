@@ -1229,19 +1229,23 @@ export function App() {
                               ? `:${activeSession.port}`
                               : ""}
                           </span>
-                          <span
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowPolicyModal(true, activeSession.environment)
+                            }
                             className={cn(
-                              "rounded border px-1.5 py-0.5 text-[9px] font-semibold uppercase shrink-0",
+                              "rounded border px-1.5 py-0.5 text-[9px] font-semibold uppercase shrink-0 cursor-pointer hover:brightness-125 transition-all",
                               envStyle.badge
                             )}
                             title={
                               isAiPaused
-                                ? `AI paused for this session (Host profile: ${ENV_STYLES[baseEnv].name})`
-                                : `Host AI Access Profile: ${envStyle.name} (change in Edit Host)`
+                                ? `AI paused for this session (Host profile: ${ENV_STYLES[baseEnv].name}) — click to inspect rules`
+                                : `Host AI Access Profile: ${envStyle.name} — click to inspect rules (change in Edit Host)`
                             }
                           >
                             {isAiPaused ? "AI PAUSED" : envStyle.label}
-                          </span>
+                          </button>
                         </div>
                         {activeSession.proxy_jump && (
                           <div className="font-mono text-[9.5px] text-muted truncate">
@@ -1276,26 +1280,15 @@ export function App() {
                         </button>
                       )}
 
-                      <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                      <div className="flex items-center gap-1.5 pt-0.5">
                         <button
                           type="button"
                           onClick={openEditActiveHost}
                           title="Edit host settings, credentials, folder overrides & AI Access Profile"
-                          className="flex items-center justify-center gap-1 rounded border bg-background px-2 py-1 text-[10px] text-muted hover:text-foreground cursor-pointer whitespace-nowrap"
+                          className="flex-1 min-w-0 h-6 flex items-center justify-center gap-1 rounded border bg-background px-2 text-[10px] text-muted hover:text-foreground cursor-pointer whitespace-nowrap"
                         >
                           <Edit3 className="h-3 w-3 shrink-0" />
                           Edit Host
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setShowPolicyModal(true, activeSession.environment)
-                          }
-                          title="Inspect AI Access Profile & Secret Shield rules"
-                          className="flex items-center justify-center gap-1 rounded border bg-background px-2 py-1 text-[10px] text-muted hover:text-foreground cursor-pointer whitespace-nowrap"
-                        >
-                          <SlidersHorizontal className="h-3 w-3 shrink-0" />
-                          Rules
                         </button>
                         <button
                           type="button"
@@ -1309,7 +1302,7 @@ export function App() {
                                 : "Temporarily switch this session to Human-Only (hide from MCP/AI)"
                           }
                           className={cn(
-                            "flex items-center justify-center gap-1 rounded border px-2 py-1 text-[10px] whitespace-nowrap transition-colors",
+                            "flex-1 min-w-0 h-6 flex items-center justify-center gap-1 rounded border px-2 text-[10px] whitespace-nowrap transition-colors",
                             isBaseLocked
                               ? "border-border/60 bg-background/50 text-muted/60 cursor-not-allowed"
                               : isAiPaused
@@ -1339,11 +1332,11 @@ export function App() {
                           onClick={() =>
                             void handleCloseTab(activeSession.session_id)
                           }
-                          className="flex items-center justify-center gap-1 rounded border border-rose-500/35 bg-rose-500/10 px-2 py-1 text-[10px] text-rose-400 hover:bg-rose-500/20 cursor-pointer whitespace-nowrap"
+                          aria-label="Disconnect session"
+                          className="h-6 w-7 shrink-0 flex items-center justify-center rounded border border-rose-500/35 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 cursor-pointer"
                           title="Disconnect session (Ctrl+W)"
                         >
                           <LogOut className="h-3 w-3 shrink-0" />
-                          Disconnect
                         </button>
                       </div>
                     </>
