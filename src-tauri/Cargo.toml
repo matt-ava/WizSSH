@@ -36,7 +36,7 @@ globset = "0.4"
 regex = "1"
 zeroize = { version = "1.8", features = ["derive"] }
 similar = "2"
-dirs = "6"
+dirs = "7"
 sha2 = "0.10"
 base64 = "0.22"
 rusqlite = { version = "0.35", features = ["bundled"] }
