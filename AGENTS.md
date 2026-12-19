@@ -8,13 +8,13 @@ This file documents the architecture, security invariants, build/test commands, 
 
 - **Frontend** (`src/`): React 19, TypeScript, Vite, Tailwind CSS v4, Zustand, CodeMirror 6, `xterm.js`.
 - **Desktop Core & MCP Firewall** (`src-tauri/src/`):
-  - `ssh/`: Pure-Rust `russh` / `russh-sftp` client, multi-hop `ProxyJump`, `~/.ssh/config` parser, strict TOFU `known_hosts`.
-  - `policy/`: Per-host AI safety profiles (`OPEN`, `SCOPED`, `STRICT`, `HUMAN-ONLY`), AST command guard (`command_guard.rs`), Secret Shield glob/symlink enforcement, Break-Glass & Auto-Approve windows.
-  - `mcp/`: Localhost Axum JSON-RPC 2.0 MCP server (`127.0.0.1:38471/mcp`) exposing 18 tools.
-  - `security/`: Constant-time Bearer token auth (OS Keychain), DNS-rebinding Host/Origin guard, DLP secret redactor, path normalization & shell escaping.
-  - `audit/`: SQLite SHA-256 hash-chained audit trail (`prev_hash` → `event_hash`) + CSV/JSONL/Markdown/replay `.sh` exports.
+  - `ssh/`: Pure-Rust `russh` / `russh-sftp` client, multi-hop `ProxyJump`, `~/.ssh/config` parser, read-only `~/.ssh/known_hosts` + strict TOFU verification.
+  - `policy/`: Per-host AI safety profiles (`OPEN`, `SCOPED`, `STRICT`, `HUMAN-ONLY`), Shell Command Guard (`command_guard.rs` with recursive `sh -c`/`bash -c` unwrapping), Secret Shield glob/symlink enforcement, Break-Glass & hardened Auto-Approve windows.
+  - `mcp/`: Localhost Axum JSON-RPC 2.0 MCP server (`127.0.0.1:38471/mcp`) exposing 18 tools with `protocolVersion` negotiation.
+  - `security/`: Constant-time Bearer token auth (OS Keychain + local fallback), DNS-rebinding Host/Origin guard, DLP secret redactor, path normalization & shell escaping.
+  - `audit/`: Local SQLite SHA-256 hash-chained audit trail (`prev_hash` → `event_hash`) + CSV/JSONL/Markdown/replay `.sh` exports.
   - `snapshots/`: Pre-edit remote file snapshots and rollback diffs.
-  - `monitor/`, `docker/`, `ipc/`: Single-shot host health telemetry, Docker topology & safe inspect, Tauri IPC handlers.
+  - `monitor/`, `docker/`, `ipc/`: Single-shot host health telemetry, standalone Docker view & safe inspect, Tauri IPC handlers, and System Tray (minimize-to-tray keeps SSH + MCP alive; HITL requests unhide/focus window).
 - **Stdio Proxy Sidecar** (`crates/wizssh-mcp-proxy/`): Standalone concurrent stdio ↔ loopback HTTP bridge for stdio-only MCP clients (e.g., Claude Desktop) and `.mcpb` Desktop Extensions.
 
 ## 2. Non-Negotiable Security Invariants
@@ -26,8 +26,9 @@ Never weaken or bypass these invariants when adding features:
    - AI safety profiles are configured per host in *Edit Host* (`save_host_profile` syncs live sessions + logs to audit).
    - Runtime switching in `set_session_environment` only allows downgrading/toggling to `HUMAN-ONLY` (`Pause AI` / `Resume AI` back to the host's configured profile) — never silently escalating privileges above the host profile.
 3. **Secret Shield & TOCTOU**: Deny-first glob matching, symlink canonicalization, post-HITL TOCTOU verification before writes, and secret redaction across tool outputs, file previews, shell history, and audit rows.
-4. **STRICT (`PROD`) Separation**: Read-only observation commands/chains and stdin-only pipe filters follow read-only guard rules; read-only HITL approval must remain separated from Break-Glass write/mutation escalation.
-5. **Audit Trail Integrity**: Every AI action, policy override, profile change, `Pause AI`/`Resume AI`, and Break-Glass event must be recorded in the SHA-256 hash-chained audit log with secrets redacted before persistence.
+4. **STRICT (`PROD`) Separation**: Read-only observation commands/chains and stdin-only pipe filters follow read-only guard rules (`read_paths` enforced on read-only file-reading commands); read-only HITL approval remains separated from Break-Glass write/Docker mutation escalation. `OPEN` Fast Auto-Approve must never bypass `hard_block`, privilege escalation, globs/expansions, `sh -c`/`bash -c`, scripting interpreters, or raw encoders.
+5. **Audit Trail Integrity**: Every AI action, policy override, profile change, `Pause AI`/`Resume AI`, and Break-Glass event must be recorded in the local SHA-256 hash-chained audit log with secrets redacted before persistence.
+6. **License Consistency**: WizSSH is licensed under **Apache-2.0** (`LICENSE`, `Cargo.toml`, `package.json`, `mcpb/manifest.json`, `src/lib/tauri.ts`, `src-tauri/src/ipc/mod.rs`). Keep all GitHub Actions pinned to full 40-char commit SHAs.
 
 ## 3. UI & Product Conventions
 
