@@ -1,12 +1,15 @@
 # WizSSH
 
-**Native SSH/SFTP desktop client (Rust + Tauri v2 + React) with a local MCP firewall** — let Claude Code, Cursor, Claude Desktop, and VS Code inspect and edit remote Linux servers behind Secret Shield, visual HITL diffs, and 1-click snapshot rollback.
+### Let AI agents debug your Linux servers — without handing them the keys.
+
+**Native SSH/SFTP desktop client (Rust + Tauri v2 + React) with a local MCP firewall** for Claude Code, Cursor, Claude Desktop, and VS Code — behind Secret Shield, visual HITL diffs, and 1-click snapshot rollback.
 
 **100% local · Zero telemetry · Apache-2.0 Open Source**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/matt-ava/WizSSH/ci.yml?branch=main&label=CI)](https://github.com/matt-ava/WizSSH/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/matt-ava/WizSSH?include_prereleases&label=Release)](https://github.com/matt-ava/WizSSH/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/matt-ava/WizSSH/badge)](https://scorecard.dev/viewer/?uri=github.com/matt-ava/WizSSH)
 [![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.matt--ava%2Fwizssh-10b981)](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.matt-ava/wizssh)
 [![Glama MCP](https://glama.ai/mcp/servers/matt-ava/WizSSH/badges/score.svg)](https://glama.ai/mcp/servers/matt-ava/WizSSH)
 
@@ -19,13 +22,19 @@
 ## Quickstart
 
 ### 1. Install WizSSH
-Download the desktop installer for **macOS (Apple Silicon / Intel)**, **Windows (x64)**, or **Linux (AppImage / deb / rpm)** from [GitHub Releases](https://github.com/matt-ava/WizSSH/releases).
+
+- **macOS (Homebrew — recommended):**
+  ```bash
+  brew install --cask --no-quarantine matt-ava/tap/wizssh
+  ```
+- **Direct installers ([GitHub Releases](https://github.com/matt-ava/WizSSH/releases/latest)):**
+  [macOS Apple Silicon (`.dmg`)](https://github.com/matt-ava/WizSSH/releases/latest/download/WizSSH_0.2.0_aarch64.dmg) · [macOS Intel (`.dmg`)](https://github.com/matt-ava/WizSSH/releases/latest/download/WizSSH_0.2.0_x64.dmg) · [Windows (`.exe`)](https://github.com/matt-ava/WizSSH/releases/latest/download/WizSSH_0.2.0_x64-setup.exe) · [Linux (`.AppImage`)](https://github.com/matt-ava/WizSSH/releases/latest/download/WizSSH_0.2.0_amd64.AppImage) · [All assets &amp; `.deb` / `.rpm` / `.msi`](https://github.com/matt-ava/WizSSH/releases/latest)
 
 <details>
-<summary>First-run note (unsigned early-release binaries, <code>SHA256SUMS.txt</code> &amp; SLSA Provenance)</summary>
+<summary>First-run &amp; verification note (unsigned early-release binaries, <code>SHA256SUMS.txt</code> &amp; SLSA Provenance)</summary>
 
-Installers are built by [GitHub Actions](./.github/workflows/release.yml) with `SHA256SUMS.txt` and SLSA Build Provenance attestations, but are not yet code-signed with paid Apple/Windows certificates:
-- **macOS (Gatekeeper):** After moving `WizSSH.app` to `/Applications`, run `xattr -cr /Applications/WizSSH.app` (or build from source).
+Installers are built transparently by [GitHub Actions](./.github/workflows/release.yml) with `SHA256SUMS.txt` and verifiable [SLSA Build Provenance attestations](https://github.com/matt-ava/WizSSH/attestations) (`gh attestation verify <file> --repo matt-ava/WizSSH`), but are not yet code-signed with paid Apple/Windows certificates:
+- **macOS (if downloading `.dmg` manually):** After moving `WizSSH.app` to `/Applications`, run `xattr -cr /Applications/WizSSH.app` (Homebrew `--no-quarantine` above handles this automatically).
 - **Windows (SmartScreen):** Verify `SHA256SUMS.txt`, then click *More info → Run anyway* (or build from source).
 - **Linux:** `chmod +x WizSSH_*.AppImage` or install the `.deb` / `.rpm`.
 

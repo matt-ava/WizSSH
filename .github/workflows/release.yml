@@ -286,6 +286,47 @@ jobs:
             -f make_latest=true \
             --jq '"Published \(.tag_name) -> \(.html_url)"'
 
+      - name: Update Homebrew Cask tap (if HOMEBREW_TAP_TOKEN configured)
+        if: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          ARM_SHA=$(shasum -a 256 "release-assets/WizSSH_${VERSION}_aarch64.dmg" | awk '{print $1}')
+          INTEL_SHA=$(shasum -a 256 "release-assets/WizSSH_${VERSION}_x64.dmg" | awk '{print $1}')
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/matt-ava/homebrew-tap.git" homebrew-tap
+          cat > homebrew-tap/Casks/wizssh.rb <<EOF
+          cask "wizssh" do
+            arch arm: "aarch64", intel: "x64"
+
+            version "${VERSION}"
+            sha256 arm:   "${ARM_SHA}",
+                   intel: "${INTEL_SHA}"
+
+            url "https://github.com/matt-ava/WizSSH/releases/download/v#{version}/WizSSH_#{version}_#{arch}.dmg"
+            name "WizSSH"
+            desc "Native SSH/SFTP desktop client with a local Zero-Trust MCP firewall"
+            homepage "https://github.com/matt-ava/WizSSH"
+
+            app "WizSSH.app"
+
+            zap trash: [
+              "~/Library/Application Support/WizSSH",
+              "~/Library/Caches/dev.wizssh.app",
+              "~/Library/Preferences/dev.wizssh.app.plist",
+            ]
+          end
+          EOF
+          cd homebrew-tap
+          git config user.name "matt-ava"
+          git config user.email "113616218+matt-ava@users.noreply.github.com"
+          git add Casks/wizssh.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(cask): bump wizssh to v${VERSION}"
+            git push origin main
+          fi
+
   publish-mcp-registry:
     name: Publish to Official MCP Registry
     needs:
