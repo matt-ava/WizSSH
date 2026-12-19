@@ -56,6 +56,11 @@ pub struct TauriUiEmitter {
 impl TauriUiEmitter {
     fn request_attention(&self) {
         if let Some(win) = self.app.get_webview_window("main") {
+            if !win.is_visible().unwrap_or(true) {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
             if !win.is_focused().unwrap_or(false) {
                 let _ = win.request_user_attention(Some(UserAttentionType::Critical));
             }
@@ -152,7 +157,7 @@ pub async fn get_app_info(state: State<'_, AppState>) -> Result<AppInfo, String>
         version: env!("CARGO_PKG_VERSION").to_string(),
         platform: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
-        license: "FSL-1.1-Apache-2.0".to_string(),
+        license: "Apache-2.0".to_string(),
         mcp_status: if mcp_running {
             "running".to_string()
         } else {

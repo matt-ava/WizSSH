@@ -158,6 +158,120 @@ struct ClientHandler {
     observed_status: Arc<Mutex<Option<KnownHostStatus>>>,
 }
 
+/// Checks a host key read-only against an OpenSSH `known_hosts` file (such as `~/.ssh/known_hosts`).
+/// Supports plain hostnames, `[host]:port`, comma-separated patterns, `@revoked` entries, and
+/// OpenSSH `|1|salt|hmac_sha1` hashed host entries (via `russh::keys::check_known_hosts_path`).
+pub(crate) fn check_openssh_known_hosts_file(
+    path: &std::path::Path,
+    host: &str,
+    port: u16,
+    server_public_key: &PublicKey,
+    actual_fingerprint: &str,
+) -> Option<KnownHostStatus> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    let host_lower = host.to_ascii_lowercase();
+    let bracketed = format!("[{host_lower}]:{port}");
+
+    let matches_plain_host = |hosts_field: &str| -> bool {
+        hosts_field.split(',').any(|entry| {
+            let e = entry.trim().to_ascii_lowercase();
+            if port == 22 {
+                e == host_lower || e == bracketed
+            } else {
+                e == bracketed
+            }
+        })
+    };
+
+    // Pass 1: honor explicit `@revoked` entries first (never trust a revoked key).
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if let Some(rest) = line.strip_prefix("@revoked") {
+            let mut parts = rest.split_whitespace();
+            let (Some(hosts_field), Some(key_type), Some(key_b64)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            if matches_plain_host(hosts_field) {
+                if let Ok(revoked_key) = PublicKey::from_openssh(&format!("{key_type} {key_b64}")) {
+                    if revoked_key.key_data() == server_public_key.key_data() {
+                        return Some(KnownHostStatus::Changed {
+                            expected: "REVOKED in ~/.ssh/known_hosts".to_string(),
+                            actual: actual_fingerprint.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: fast native check via `russh` (handles OpenSSH `|1|salt|hash` HMAC-SHA1 entries).
+    // Strip comment from `server_public_key` so comment differences never trigger false KeyChanged.
+    let bare_server_key = PublicKey::new(server_public_key.key_data().clone(), "");
+    let russh_changed = match russh::keys::check_known_hosts_path(host, port, &bare_server_key, path)
+    {
+        Ok(true) => return Some(KnownHostStatus::Trusted),
+        Err(russh::keys::Error::KeyChanged { .. }) => true,
+        _ => false,
+    };
+
+    // Pass 3: forgiving line-by-line scan (handles `[host]:22`, tabs, comments, case-insensitive
+    // hosts, and skips unsupported legacy key types without failing the entire file).
+    let mut mismatch_expected: Option<String> = None;
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(hosts_field), Some(key_type), Some(key_b64)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if !matches_plain_host(hosts_field) {
+            continue;
+        }
+        let Ok(recorded) = PublicKey::from_openssh(&format!("{key_type} {key_b64}")) else {
+            continue;
+        };
+        if recorded.algorithm() == server_public_key.algorithm() {
+            if recorded.key_data() == server_public_key.key_data() {
+                return Some(KnownHostStatus::Trusted);
+            }
+            if mismatch_expected.is_none() {
+                mismatch_expected = Some(recorded.fingerprint(HashAlg::Sha256).to_string());
+            }
+        }
+    }
+
+    if let Some(expected) = mismatch_expected {
+        return Some(KnownHostStatus::Changed {
+            expected,
+            actual: actual_fingerprint.to_string(),
+        });
+    }
+    if russh_changed {
+        return Some(KnownHostStatus::Changed {
+            expected: "different key recorded in ~/.ssh/known_hosts".to_string(),
+            actual: actual_fingerprint.to_string(),
+        });
+    }
+
+    None
+}
+
+fn check_user_openssh_known_hosts(
+    host: &str,
+    port: u16,
+    server_public_key: &PublicKey,
+    actual_fingerprint: &str,
+) -> Option<KnownHostStatus> {
+    let path = dirs::home_dir()?.join(".ssh").join("known_hosts");
+    check_openssh_known_hosts_file(&path, host, port, server_public_key, actual_fingerprint)
+}
+
 impl Handler for ClientHandler {
     type Error = russh::Error;
 
@@ -166,7 +280,17 @@ impl Handler for ClientHandler {
         server_public_key: &PublicKey,
     ) -> Result<bool, Self::Error> {
         let fingerprint = server_public_key.fingerprint(HashAlg::Sha256).to_string();
-        let status = self.known_hosts.check(&self.host, self.port, &fingerprint);
+        let mut status = self.known_hosts.check(&self.host, self.port, &fingerprint);
+        if matches!(status, KnownHostStatus::Unknown { .. }) {
+            if let Some(openssh_status) = check_user_openssh_known_hosts(
+                &self.host,
+                self.port,
+                server_public_key,
+                &fingerprint,
+            ) {
+                status = openssh_status;
+            }
+        }
 
         let allow = match &status {
             KnownHostStatus::Trusted => true,
@@ -2060,5 +2184,70 @@ mod tests {
         assert!(!SshError::Exec("command timed out after 30s".into()).is_transport_error());
         assert!(!SshError::Sftp("/etc/foo: No such file".into()).is_transport_error());
         assert!(!SshError::PermissionDenied("denied".into()).is_transport_error());
+    }
+
+    #[test]
+    fn openssh_known_hosts_fallback_trusts_known_detects_change_and_revoked() {
+        let key1 = PublicKey::from_openssh(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl test1@example",
+        )
+        .unwrap();
+        let key2 = PublicKey::from_openssh(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKKa test2@example",
+        )
+        .unwrap();
+        let fp1 = key1.fingerprint(HashAlg::Sha256).to_string();
+        let fp2 = key2.fingerprint(HashAlg::Sha256).to_string();
+
+        let dir = std::env::temp_dir().join(format!("wizssh_kh_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kh_path = dir.join("known_hosts");
+        std::fs::write(
+            &kh_path,
+            format!(
+                "# comment\n\
+                 invalid-line-without-key\n\
+                 prod.example.com,10.0.0.5 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n\
+                 [custom.example.com]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n\
+                 @revoked revoked.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+            ),
+        )
+        .unwrap();
+
+        // Matching plain + comma-separated host on port 22 -> Trusted
+        assert!(matches!(
+            check_openssh_known_hosts_file(&kh_path, "prod.example.com", 22, &key1, &fp1),
+            Some(KnownHostStatus::Trusted)
+        ));
+        assert!(matches!(
+            check_openssh_known_hosts_file(&kh_path, "10.0.0.5", 22, &key1, &fp1),
+            Some(KnownHostStatus::Trusted)
+        ));
+
+        // Matching custom port `[host]:2222` -> Trusted
+        assert!(matches!(
+            check_openssh_known_hosts_file(&kh_path, "custom.example.com", 2222, &key1, &fp1),
+            Some(KnownHostStatus::Trusted)
+        ));
+
+        // Key mismatch on known host -> Changed (MITM warning)
+        assert!(matches!(
+            check_openssh_known_hosts_file(&kh_path, "prod.example.com", 22, &key2, &fp2),
+            Some(KnownHostStatus::Changed { .. })
+        ));
+
+        // Revoked host key -> Changed (never trusted)
+        assert!(matches!(
+            check_openssh_known_hosts_file(&kh_path, "revoked.example.com", 22, &key1, &fp1),
+            Some(KnownHostStatus::Changed { .. })
+        ));
+
+        // Unknown host -> None (falls back to strict WizSSH TOFU prompt)
+        assert!(
+            check_openssh_known_hosts_file(&kh_path, "unknown.example.com", 22, &key1, &fp1)
+                .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

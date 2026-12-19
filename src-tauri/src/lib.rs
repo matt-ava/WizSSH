@@ -13,8 +13,11 @@ pub mod storage;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::Manager;
 use tokio::sync::{Mutex, RwLock};
 
@@ -77,6 +80,12 @@ pub fn run() {
             .expect("failed to open workspace db"),
     );
     let credentials = Arc::new(OsKeyringProvider::new("dev.wizssh.app"));
+    let should_quit = Arc::new(AtomicBool::new(false));
+    let tray_ready = Arc::new(AtomicBool::new(false));
+    let should_quit_setup = should_quit.clone();
+    let tray_ready_setup = tray_ready.clone();
+    let should_quit_win = should_quit.clone();
+    let tray_ready_win = tray_ready.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -121,6 +130,71 @@ pub fn run() {
             };
             app.manage(state);
 
+            // System tray so closing the window hides WizSSH instead of killing active SSH sessions & local MCP
+            let show_item = MenuItem::with_id(app, "show", "Show WizSSH", true, None::<&str>);
+            let mcp_item = MenuItem::with_id(
+                app,
+                "mcp_status",
+                "Local MCP: 127.0.0.1:38471",
+                false,
+                None::<&str>,
+            );
+            let sep_item = PredefinedMenuItem::separator(app);
+            let quit_item = MenuItem::with_id(app, "quit", "Quit WizSSH", true, None::<&str>);
+            if let (Ok(show_i), Ok(mcp_i), Ok(sep_i), Ok(quit_i)) =
+                (show_item, mcp_item, sep_item, quit_item)
+            {
+                if let Ok(menu) = Menu::with_items(app, &[&show_i, &mcp_i, &sep_i, &quit_i]) {
+                    let mut tray_builder = TrayIconBuilder::with_id("wizssh-tray")
+                        .tooltip("WizSSH — Local SSH & MCP Firewall")
+                        .menu(&menu)
+                        .show_menu_on_left_click(false)
+                        .on_menu_event(move |app_handle, event| match event.id().as_ref() {
+                            "show" => {
+                                if let Some(win) = app_handle.get_webview_window("main") {
+                                    let _ = win.unminimize();
+                                    let _ = win.show();
+                                    let _ = win.set_focus();
+                                }
+                            }
+                            "quit" => {
+                                should_quit_setup.store(true, Ordering::SeqCst);
+                                let sessions = app_handle.state::<AppState>().sessions.clone();
+                                tauri::async_runtime::block_on(async move {
+                                    sessions.disconnect_all().await;
+                                });
+                                app_handle.exit(0);
+                            }
+                            _ => {}
+                        })
+                        .on_tray_icon_event(|tray, event| {
+                            if let TrayIconEvent::Click {
+                                button: MouseButton::Left,
+                                button_state: MouseButtonState::Up,
+                                ..
+                            } = event
+                            {
+                                if let Some(win) = tray.app_handle().get_webview_window("main") {
+                                    let _ = win.unminimize();
+                                    let _ = win.show();
+                                    let _ = win.set_focus();
+                                }
+                            }
+                        });
+                    if let Some(icon) = app.default_window_icon() {
+                        tray_builder = tray_builder.icon(icon.clone());
+                    }
+                    match tray_builder.build(app) {
+                        Ok(_) => {
+                            tray_ready_setup.store(true, Ordering::SeqCst);
+                        }
+                        Err(e) => {
+                            tracing::warn!("System tray unavailable; close will exit normally: {e}");
+                        }
+                    }
+                }
+            }
+
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 match start_mcp_server(mcp_ctx, 38471).await {
@@ -137,12 +211,18 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { .. } => {
-                let sessions = window.state::<AppState>().sessions.clone();
-                tauri::async_runtime::block_on(async move {
-                    sessions.disconnect_all().await;
-                });
+        .on_window_event(move |window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                if !should_quit_win.load(Ordering::SeqCst) && tray_ready_win.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    tracing::info!("Window hidden to system tray; SSH sessions and local MCP server remain active.");
+                } else {
+                    let sessions = window.state::<AppState>().sessions.clone();
+                    tauri::async_runtime::block_on(async move {
+                        sessions.disconnect_all().await;
+                    });
+                }
             }
             tauri::WindowEvent::Focused(true) => {
                 let _ = window.request_user_attention(None);

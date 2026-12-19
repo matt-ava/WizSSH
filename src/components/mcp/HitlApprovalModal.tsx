@@ -42,7 +42,7 @@ export function HitlApprovalModal() {
     setBusyAuto(false);
     if (active.request.payload.kind === "command_exec") {
       setEditedText(active.request.payload.command);
-      setAutoScope("files_and_commands");
+      setAutoScope("files_only");
     } else {
       setEditedText(active.request.payload.proposed_content);
       setAutoScope("files_only");

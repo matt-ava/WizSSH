@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::core::models::{
     ActorOrigin, ApprovalDecision, ApprovalPayload, ApprovalRequest, AuditEvent, AutoApproveScope,
-    CommandRiskTier, EnvironmentTier, PathAccessVerdict,
+    CommandRiskTier, EnvironmentTier, PathAccessVerdict, PolicyProfile,
 };
 use crate::core::traits::{
     ApprovalChannel, AuditSink, CoreError, CoreResult, CredentialProvider, PolicyProvider,
@@ -29,7 +29,8 @@ use crate::docker::{
 };
 use crate::monitor::{collect_system_health, inspect_service_status, SystemHealthReport};
 use crate::policy::command_guard::{
-    classify_command, extract_command_segments, extract_command_tokens,
+    classify_command, command_blocks_fast_auto_approve, extract_command_segments,
+    extract_command_tokens,
 };
 use crate::policy::{
     evaluate_path_access, evaluate_paths_batch, is_secret_denied, with_host_path_overrides,
@@ -41,6 +42,46 @@ use crate::snapshots::{compute_diff, DiffPreview, SnapshotStore};
 use crate::ssh::client::{AuthMethod, SshError};
 use crate::ssh::manager::{LiveSession, SessionManager, SessionSummary};
 use crate::storage::{SavedHostProfile, WorkspaceStorage};
+
+fn negotiate_mcp_protocol_version(params: &Value) -> &'static str {
+    match params.get("protocolVersion").and_then(|v| v.as_str()) {
+        Some("2024-11-05") => "2024-11-05",
+        Some("2025-03-26") => "2025-03-26",
+        Some("2025-06-18") => "2025-06-18",
+        _ => "2025-03-26",
+    }
+}
+
+/// Evaluates whether an AI mutating action (e.g., Docker start/stop/restart) is allowed under the
+/// current profile and Break-Glass state. On `STRICT` (`require_break_glass_for_writes = true`),
+/// an active Break-Glass window unlocks HITL-gated mutations even when base `allow_ai_writes` is false.
+fn check_ai_mutation_allowed(
+    profile: &PolicyProfile,
+    bg_active: bool,
+    action_label: &str,
+) -> Result<(), String> {
+    if !profile.mcp_visible || profile.environment == EnvironmentTier::Locked {
+        return Err(format!(
+            "Policy `{}` (HUMAN-ONLY) forbids all AI actions.",
+            profile.id
+        ));
+    }
+    if profile.require_break_glass_for_writes {
+        if bg_active {
+            return Ok(());
+        }
+        return Err(format!(
+            "Server is in STRICT (Read-Only) mode. Ask the human operator to activate a Break-Glass window before {action_label}."
+        ));
+    }
+    if !profile.allow_ai_writes {
+        return Err(format!(
+            "Policy `{}` forbids AI mutating actions.",
+            profile.id
+        ));
+    }
+    Ok(())
+}
 
 /// Real-time AI activity event emitted to the UI ("AI Activity Pulse").
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -455,20 +496,23 @@ async fn handle_mcp_rpc(
     };
 
     let resp = match req.method.as_str() {
-        "initialize" => rpc_ok(
-            id,
-            json!({
-                "protocolVersion": "2024-11-05",
-                "capabilities": {
-                    "resources": { "subscribe": false, "listChanged": false },
-                    "tools": { "listChanged": false }
-                },
-                "serverInfo": {
-                    "name": "wizssh-mcp",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            }),
-        ),
+        "initialize" => {
+            let negotiated = negotiate_mcp_protocol_version(&req.params);
+            rpc_ok(
+                id,
+                json!({
+                    "protocolVersion": negotiated,
+                    "capabilities": {
+                        "resources": { "subscribe": false, "listChanged": false },
+                        "tools": { "listChanged": false }
+                    },
+                    "serverInfo": {
+                        "name": "wizssh-mcp",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }),
+            )
+        }
         "ping" => rpc_ok(id, json!({})),
         "resources/list" => rpc_ok(id, handle_resources_list(&ctx).await),
         "resources/read" => match handle_resources_read(&ctx, &req.params).await {
@@ -1398,8 +1442,16 @@ async fn handle_list_available_hosts(ctx: &McpContext) -> Value {
             })
         })
         .collect();
+    let payload = if visible.is_empty() {
+        json!({
+            "hosts": visible,
+            "hint": "No saved hosts are visible to MCP yet. Ask the human operator to click a discovered ~/.ssh/config host or save a host profile in WizSSH with profile OPEN, SCOPED, or STRICT (hosts set to HUMAN-ONLY stay hidden from MCP)."
+        })
+    } else {
+        json!({ "hosts": visible })
+    };
     tool_text(
-        serde_json::to_string_pretty(&json!({ "hosts": visible })).unwrap_or_default(),
+        serde_json::to_string_pretty(&payload).unwrap_or_default(),
         false,
     )
 }
@@ -2752,7 +2804,7 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                 let post_summary = sess.summary().await;
                 if post_summary.environment == EnvironmentTier::Locked {
                     emit_pulse("blocked_secret", &final_cmd, "Log read aborted after approval wait");
-                    return tool_text("Log read aborted: session became LOCKED during approval wait.", true);
+                    return tool_text("Log read aborted: session became HUMAN-ONLY during approval wait.", true);
                 }
                 if let Ok(post_base) = ctx.policies.get_profile(&post_summary.policy_id).await {
                     if !post_base.mcp_visible {
@@ -2864,7 +2916,7 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                     if profile.require_break_glass_for_writes && !bg_active =>
                 {
                     return tool_text(
-                        "Server is in PROD Read-Only mode. Ask the human operator to activate a Break-Glass maintenance window in WizSSH.",
+                        "Server is in STRICT (Read-Only) mode. Ask the human operator to activate a Break-Glass maintenance window in WizSSH.",
                         true,
                     );
                 }
@@ -3384,11 +3436,14 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
             let mut was_edited = false;
 
             // Optional OPEN (`dev`) Auto-Approve for non-destructive commands:
-            // NEVER bypasses Secret Shield (already checked above), `hard_block`, or `sudo`/`doas`/`su`.
+            // NEVER bypasses Secret Shield (already checked above), `hard_block`, `sudo`/`doas`/`su`,
+            // shell expansions/globs, sub-shell wrappers (`sh -c`), scripting interpreters, or raw encoders.
             let invokes_priv = use_sudo || command_invokes_privilege_escalation(&cmd_tokens);
+            let fast_auto_blocked = command_blocks_fast_auto_approve(command).is_some();
             let auto_approve_cmd_decision = if needs_hitl
                 && summary.environment == EnvironmentTier::Dev
                 && !invokes_priv
+                && !fast_auto_blocked
                 && class.tier != CommandRiskTier::HardBlock
             {
                 if matches!(
@@ -3412,11 +3467,55 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
 
             if needs_hitl {
                 let is_pure_read_only_hitl = class.is_read_only && !invokes_priv;
-                if profile.require_break_glass_for_writes && !bg_active && !is_pure_read_only_hitl {
-                    return tool_text(
-                        "Server is in STRICT (Read-Only) mode. Ask the human operator to activate a Break-Glass window before running mutating or privileged commands. (Read-only tools like `get_system_health`, `get_docker_overview`, and read-only diagnostic commands work without Break-Glass.)",
-                        true,
-                    );
+                if profile.require_break_glass_for_writes && !bg_active {
+                    if !is_pure_read_only_hitl {
+                        return tool_text(
+                            "Server is in STRICT (Read-Only) mode. Ask the human operator to activate a Break-Glass window before running mutating or privileged commands. (Read-only tools like `get_system_health`, `get_docker_overview`, and read-only diagnostic commands work without Break-Glass.)",
+                            true,
+                        );
+                    }
+                    // Enforce `read_paths` scope on read-only file-reading commands on STRICT
+                    // so out-of-scope file reads cannot slip past policy without Break-Glass.
+                    for seg in extract_command_segments(command) {
+                        let exe = seg
+                            .first()
+                            .map(|t| t.rsplit('/').next().unwrap_or(t).to_ascii_lowercase())
+                            .unwrap_or_default();
+                        if matches!(
+                            exe.as_str(),
+                            "cat" | "head" | "tail" | "grep" | "egrep" | "fgrep" | "rg" | "find"
+                                | "diff" | "file" | "readlink" | "realpath" | "wc" | "ls"
+                                | "stat" | "du" | "df"
+                        ) {
+                            for tok in seg.iter().skip(1) {
+                                if tok.starts_with('-') {
+                                    continue;
+                                }
+                                let looks_like_path = tok.starts_with('/')
+                                    || tok.starts_with("./")
+                                    || tok.starts_with("../")
+                                    || tok.starts_with("~/")
+                                    || tok.contains('/');
+                                if !looks_like_path {
+                                    continue;
+                                }
+                                for candidate in extract_command_path_candidates(tok, &real_cwd) {
+                                    let resolved = sess.client.canonicalize_path(&candidate).await;
+                                    if !matches!(
+                                        evaluate_path_access(&profile, &resolved, false),
+                                        Ok(PathAccessVerdict::ReadOnly | PathAccessVerdict::ReadWrite)
+                                    ) {
+                                        return tool_text(
+                                            format!(
+                                                "Path `{tok}` is outside STRICT read scope (`read_paths`). Add the path to host read scope or activate a Break-Glass window."
+                                            ),
+                                            true,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 emit_pulse("awaiting_hitl", command, "Waiting for human command approval");
@@ -3482,7 +3581,7 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                 let post_bg = post_summary.break_glass_remaining_secs.is_some();
                 if !post_base.mcp_visible || post_summary.environment == EnvironmentTier::Locked {
                     emit_pulse("blocked_secret", &final_cmd, "Command aborted after approval wait");
-                    return tool_text("Command aborted: session became LOCKED during approval wait.", true);
+                    return tool_text("Command aborted: session became HUMAN-ONLY during approval wait.", true);
                 }
                 let post_class = classify_command(&final_cmd, &post_base.commands);
                 if post_class.tier == CommandRiskTier::HardBlock {
@@ -3725,7 +3824,7 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                     if profile.require_break_glass_for_writes && !bg_active =>
                 {
                     return tool_text(
-                        "Server is in PROD Read-Only mode. Activate a Break-Glass window before rolling back files via MCP.",
+                        "Server is in STRICT (Read-Only) mode. Activate a Break-Glass window before rolling back files via MCP.",
                         true,
                     );
                 }
@@ -4414,17 +4513,12 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
             if summary.sftp_only {
                 return tool_text("Docker actions are unavailable in SFTP-only mode.", true);
             }
-            if !profile.allow_ai_writes {
-                return tool_text(
-                    format!("Policy `{}` forbids AI mutating actions.", profile.id),
-                    true,
-                );
-            }
-            if profile.require_break_glass_for_writes && !bg_active {
-                return tool_text(
-                    "Server is in PROD Read-Only mode. Ask the human operator to activate a Break-Glass window before running Docker container actions.",
-                    true,
-                );
+            if let Err(msg) = check_ai_mutation_allowed(
+                &profile,
+                bg_active,
+                "running Docker container actions",
+            ) {
+                return tool_text(msg, true);
             }
             let container = args.get("container").and_then(|v| v.as_str()).unwrap_or("");
             let valid_container = match validate_container_ref(container) {
@@ -4615,10 +4709,10 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
             let post_bg = post_summary.break_glass_remaining_secs.is_some();
             if !post_base.mcp_visible || post_summary.environment == EnvironmentTier::Locked {
                 emit_pulse("blocked_secret", &cmd_preview, "Docker action aborted after approval wait");
-                return tool_text("Docker action aborted: session became LOCKED during approval wait.", true);
+                return tool_text("Docker action aborted: session became HUMAN-ONLY during approval wait.", true);
             }
-            if !post_base.allow_ai_writes
-                || (post_base.require_break_glass_for_writes && !post_bg)
+            if check_ai_mutation_allowed(&post_base, post_bg, "running Docker container actions")
+                .is_err()
             {
                 emit_pulse("blocked_secret", &cmd_preview, "Docker action aborted after approval wait");
                 return tool_text(
@@ -5010,5 +5104,43 @@ mod tests {
 
         drop(opened);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strict_break_glass_unlocks_docker_mutations_and_protocol_negotiates() {
+        let prod = crate::policy::builtin_preset_by_id("prod").unwrap();
+        let locked = crate::policy::builtin_preset_by_id("locked").unwrap();
+        let staging = crate::policy::builtin_preset_by_id("staging").unwrap();
+
+        // STRICT (`prod`) blocks mutations without Break-Glass, unlocks with Break-Glass
+        let err = check_ai_mutation_allowed(&prod, false, "running Docker container actions")
+            .expect_err("STRICT without Break-Glass must block mutations");
+        assert!(err.contains("STRICT"));
+        assert!(check_ai_mutation_allowed(&prod, true, "running Docker container actions").is_ok());
+
+        // HUMAN-ONLY (`locked`) always blocks mutations even if bg_active were true
+        assert!(check_ai_mutation_allowed(&locked, false, "running Docker container actions").is_err());
+        assert!(check_ai_mutation_allowed(&locked, true, "running Docker container actions").is_err());
+
+        // SCOPED (`staging`) allows HITL-gated mutations without Break-Glass
+        assert!(check_ai_mutation_allowed(&staging, false, "running Docker container actions").is_ok());
+
+        // MCP protocol version negotiation
+        assert_eq!(
+            negotiate_mcp_protocol_version(&json!({"protocolVersion": "2024-11-05"})),
+            "2024-11-05"
+        );
+        assert_eq!(
+            negotiate_mcp_protocol_version(&json!({"protocolVersion": "2025-03-26"})),
+            "2025-03-26"
+        );
+        assert_eq!(
+            negotiate_mcp_protocol_version(&json!({"protocolVersion": "2025-06-18"})),
+            "2025-06-18"
+        );
+        assert_eq!(
+            negotiate_mcp_protocol_version(&json!({})),
+            "2025-03-26"
+        );
     }
 }

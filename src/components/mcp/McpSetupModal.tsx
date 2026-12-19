@@ -35,14 +35,14 @@ const IDE_CONFIG_PATHS: Record<IdePreset, string> = {
   claude_code:
     "Run the CLI one-liner below in your terminal, or paste into project .mcp.json",
   claude_desktop:
-    "Claude Desktop (%APPDATA%\\Claude\\claude_desktop_config.json or ~/Library/Application Support/Claude/claude_desktop_config.json)",
+    "Install wizssh-mcp.mcpb (one-click Desktop Extension from GitHub Releases / Official MCP Registry), or paste into claude_desktop_config.json",
   vscode: "VS Code workspace or user MCP config (.vscode/mcp.json)",
 };
 
 export function McpSetupModal() {
   const { showMcpModal, setShowMcpModal, mcpInfo, setMcpInfo, activeSessionId } =
     useWorkspaceStore();
-  const [preset, setPreset] = useState<IdePreset>("antigravity");
+  const [preset, setPreset] = useState<IdePreset>("claude_code");
   const [copied, setCopied] = useState(false);
   const [copiedCli, setCopiedCli] = useState(false);
   const [rotating, setRotating] = useState(false);
@@ -279,11 +279,11 @@ export function McpSetupModal() {
           <div className="flex flex-wrap gap-1.5">
             {(
               [
-                ["antigravity", "Antigravity"],
-                ["cursor", "Cursor"],
                 ["claude_code", "Claude Code"],
+                ["cursor", "Cursor"],
                 ["claude_desktop", "Claude Desktop"],
                 ["vscode", "VS Code"],
+                ["antigravity", "Antigravity"],
               ] as [IdePreset, string][]
             ).map(([id, label]) => (
               <button

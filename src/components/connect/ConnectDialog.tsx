@@ -67,13 +67,13 @@ export function ConnectDialog() {
   } = useWorkspaceStore();
 
   const [alias, setAlias] = useState("");
-  const [hostname, setHostname] = useState("127.0.0.1");
-  const [port, setPort] = useState("2221");
-  const [user, setUser] = useState("dev");
+  const [hostname, setHostname] = useState("");
+  const [port, setPort] = useState("22");
+  const [user, setUser] = useState("root");
   const [authKind, setAuthKind] = useState<
     "password" | "key_file" | "ssh_agent"
-  >("password");
-  const [password, setPassword] = useState("devpass");
+  >("key_file");
+  const [password, setPassword] = useState("");
   const [keyPath, setKeyPath] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [proxyJump, setProxyJump] = useState("");
