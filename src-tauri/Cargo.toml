@@ -28,7 +28,7 @@ toml.workspace = true
 async-trait.workspace = true
 
 # SSH / SFTP core (pure Rust via ring, zero OpenSSL/CMake pain on Windows)
-russh = { version = "0.54", default-features = false, features = ["ring", "flate2", "rsa"] }
+russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "rsa"] }
 russh-sftp = "2.1"
 
 # Security, Policies, Diff, Snapshots, Audit & Local MCP Server
