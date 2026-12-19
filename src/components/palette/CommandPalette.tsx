@@ -27,6 +27,7 @@ export function CommandPalette() {
     bookmarks,
     sessions,
     activeSessionId,
+    setActiveSessionId,
     openConnectModal,
     setShowMcpModal,
     setShowPolicyModal,
@@ -149,12 +150,19 @@ export function CommandPalette() {
   }
 
   for (const host of savedHosts) {
+    const openSession = sessions.find((s) => s.host_alias === host.alias);
     items.push({
       id: `saved-${host.alias}`,
-      label: `Connect Saved: ${host.alias} (${host.user}@${host.hostname}:${host.port})`,
+      label: openSession
+        ? `Switch to Session: ${host.alias} (${host.user}@${host.hostname}:${host.port})`
+        : `Connect Saved: ${host.alias} (${host.user}@${host.hostname}:${host.port})`,
       hint: ENV_STYLES[host.environment].label,
       icon: <Server className="h-3.5 w-3.5 text-emerald-400" />,
-      run: () =>
+      run: () => {
+        if (openSession) {
+          setActiveSessionId(openSession.session_id);
+          return;
+        }
         openConnectModal({
           mode: "quick_connect",
           alias: host.alias,
@@ -168,18 +176,28 @@ export function CommandPalette() {
           has_saved_secret: host.has_saved_secret,
           extra_read_paths: host.extra_read_paths,
           extra_write_paths: host.extra_write_paths,
-        }),
+        });
+      },
     });
   }
 
   for (const host of sshHosts) {
     if (host.is_git_host || hiddenSshHosts.includes(host.alias)) continue;
+    const openSession = sessions.find((s) => s.host_alias === host.alias);
     items.push({
       id: `host-${host.alias}`,
-      label: `Connect SSH Config: ${host.alias} (${host.user}@${host.hostname}:${host.port})`,
+      label: openSession
+        ? `Switch to Session: ${host.alias} (${host.user}@${host.hostname}:${host.port})`
+        : `Connect SSH Config: ${host.alias} (${host.user}@${host.hostname}:${host.port})`,
       hint: ENV_STYLES[host.inferred_env].label,
       icon: <Server className="h-3.5 w-3.5 text-muted" />,
-      run: () => openConnectModal(host),
+      run: () => {
+        if (openSession) {
+          setActiveSessionId(openSession.session_id);
+          return;
+        }
+        openConnectModal(host);
+      },
     });
   }
 

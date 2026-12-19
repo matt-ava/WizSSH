@@ -1444,14 +1444,31 @@ export function App() {
               </div>
             ) : (
               <div className="space-y-0.5">
-                {filteredSavedHosts.map((host) => (
+                {filteredSavedHosts.map((host) => {
+                  const openSession = sessions.find(
+                    (s) => s.host_alias === host.alias
+                  );
+                  const isActiveHost =
+                    openSession?.session_id === activeSessionId;
+                  return (
                   <div
                     key={host.alias}
-                    className="group flex items-center justify-between rounded-md px-2 py-1 text-xs text-muted hover:bg-surface-elevated hover:text-foreground"
+                    className={cn(
+                      "group flex items-center justify-between rounded-md px-2 py-1 text-xs hover:bg-surface-elevated hover:text-foreground",
+                      isActiveHost
+                        ? "bg-surface-elevated/70 text-foreground"
+                        : openSession
+                          ? "text-foreground/90"
+                          : "text-muted"
+                    )}
                   >
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        if (openSession) {
+                          setActiveSessionId(openSession.session_id);
+                          return;
+                        }
                         openConnectModal({
                           mode: "quick_connect",
                           alias: host.alias,
@@ -1465,7 +1482,12 @@ export function App() {
                           has_saved_secret: host.has_saved_secret,
                           extra_read_paths: host.extra_read_paths,
                           extra_write_paths: host.extra_write_paths,
-                        })
+                        });
+                      }}
+                      title={
+                        openSession
+                          ? `Switch to open session (${host.alias})`
+                          : `Connect to ${host.alias}`
                       }
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-mono cursor-pointer"
                     >
@@ -1476,6 +1498,21 @@ export function App() {
                         )}
                       />
                       <span className="truncate">{host.alias}</span>
+                      {openSession && (
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full shrink-0",
+                            openSession.disconnected
+                              ? "bg-amber-400"
+                              : "bg-emerald-400"
+                          )}
+                          title={
+                            openSession.disconnected
+                              ? "Session open (disconnected)"
+                              : "Session connected"
+                          }
+                        />
+                      )}
                       {host.has_saved_secret && (
                         <KeyRound
                           className="h-2.5 w-2.5 shrink-0 text-emerald-400"
@@ -1517,7 +1554,8 @@ export function App() {
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1547,14 +1585,32 @@ export function App() {
                   : "No hosts found in ~/.ssh/config"}
               </div>
             ) : (
-              visibleSshHosts.map((host) => (
+              visibleSshHosts.map((host) => {
+                const openSession = sessions.find(
+                  (s) => s.host_alias === host.alias
+                );
+                return (
                 <div
                   key={host.alias}
-                  className="group flex items-center justify-between rounded-md px-2 py-1 text-xs text-muted hover:bg-surface-elevated hover:text-foreground"
+                  className={cn(
+                    "group flex items-center justify-between rounded-md px-2 py-1 text-xs hover:bg-surface-elevated hover:text-foreground",
+                    openSession ? "text-foreground/90" : "text-muted"
+                  )}
                 >
                   <button
                     type="button"
-                    onClick={() => openConnectModal(host)}
+                    onClick={() => {
+                      if (openSession) {
+                        setActiveSessionId(openSession.session_id);
+                        return;
+                      }
+                      openConnectModal(host);
+                    }}
+                    title={
+                      openSession
+                        ? `Switch to open session (${host.alias})`
+                        : `Connect to ${host.alias}`
+                    }
                     className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-mono cursor-pointer"
                   >
                     <span
@@ -1579,7 +1635,8 @@ export function App() {
                     </button>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
 
             {showHiddenConfigHosts &&
