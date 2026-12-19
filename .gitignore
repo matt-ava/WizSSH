@@ -30,3 +30,7 @@ tests/docker-env/keys/
 .DS_Store
 Thumbs.db
 .backups/
+
+# Local private AI agent steering (never commit to public repo)
+GEMINI.md
+.agents/
