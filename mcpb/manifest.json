@@ -17,7 +17,7 @@
   "documentation": "https://github.com/matt-ava/WizSSH#readme",
   "support": "https://github.com/matt-ava/WizSSH/issues",
   "icon": "icon.png",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "keywords": [
     "ssh",
     "sftp",

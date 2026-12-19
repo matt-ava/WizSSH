@@ -374,7 +374,7 @@ export async function getAppInfo(): Promise<AppInfo> {
       version: "0.1.1",
       platform: "browser-preview",
       arch: "web",
-      license: "MIT",
+      license: "Apache-2.0",
       mcp_status: "running",
     };
   }
