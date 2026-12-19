@@ -8,6 +8,8 @@
 [![Built with Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://v2.tauri.app/)
 [![Rust + React](https://img.shields.io/badge/Backend-Pure%20Rust-orange?logo=rust)](./Cargo.toml)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-matt-ava-wizssh-293add8e/badge.svg)](https://www.tensorblock.co/mcp/servers/github-matt-ava-wizssh-293add8e)
+
 <p align="center">
   <img src="docs/media/demo-hero.gif" alt="WizSSH Workspace — Secret Shield, HITL Diff Approval, Health, Docker Map & Tamper-Evident Audit Trail" width="100%" />
 </p>
