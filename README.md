@@ -9,7 +9,6 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/matt-ava/WizSSH/ci.yml?branch=main&label=CI)](https://github.com/matt-ava/WizSSH/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/matt-ava/WizSSH?include_prereleases&label=Release)](https://github.com/matt-ava/WizSSH/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/matt-ava/WizSSH/badge)](https://scorecard.dev/viewer/?uri=github.com/matt-ava/WizSSH)
 [![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.matt--ava%2Fwizssh-10b981)](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.matt-ava/wizssh)
 [![Glama MCP](https://glama.ai/mcp/servers/matt-ava/WizSSH/badges/score.svg)](https://glama.ai/mcp/servers/matt-ava/WizSSH)
 

@@ -50,4 +50,7 @@ Security fixes are applied to the latest `0.x` release and the `main` branch.
 ## Reporting a Vulnerability
 
 Please **do not** open a public GitHub issue for security vulnerabilities.
-Instead, report security issues privately using **GitHub Security Advisories** ("Report a vulnerability" in the repository's **Security** tab) with steps to reproduce and impact details.
+Instead, report security issues privately via **[GitHub Security Advisories](https://github.com/matt-ava/WizSSH/security/advisories/new)** with steps to reproduce, affected version, and impact details.
+
+- **Initial acknowledgment:** within 72 hours.
+- **Disclosure policy:** coordinated disclosure after a fix is released (typically within 14–30 days depending on severity).
