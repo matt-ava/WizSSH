@@ -4,6 +4,26 @@ All notable changes to **WizSSH** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-19
+
+### Added
+- **System Tray (Minimize-to-Tray)**: closing the WizSSH window now hides it to the system tray so active SSH sessions and the local `127.0.0.1` MCP server stay alive for Claude Desktop, Cursor, and Claude Code; incoming HITL approvals and connect prompts automatically restore and focus the window. Use **Quit WizSSH** in the tray menu to disconnect and exit cleanly.
+- **Read-Only `~/.ssh/known_hosts` Verification**: trusts hosts already verified in your standard OpenSSH `known_hosts` file (supporting plain hostnames, `[host]:port`, comma-separated lists, OpenSSH `|1|...` hashed entries, `@revoked` keys, and MITM change detection) before falling back to strict TOFU.
+- **GitHub SLSA Build Provenance Attestations** (`actions/attest-build-provenance`) for all release assets and grouped Dependabot security updates.
+- Open-source governance files: `THIRD_PARTY_NOTICES.md`, `CODE_OF_CONDUCT.md`, `.github/PULL_REQUEST_TEMPLATE.md`, and `AGENTS.md`.
+
+### Security
+- **Recursive `sh -c` / `bash -c` Unwrapping**: Shell Command Guard now inspects inner shell payloads so wrapped destructive commands stay `HardBlock` and Secret Shield inspects inner file paths.
+- **Hardened `OPEN` Fast Auto-Approve**: refuses silent auto-approval on shell globs/expansions (`*`, `?`, `$`), sub-shell wrappers, scripting interpreters (`python*`, `node`, `perl`, `awk`), and raw encoders/network tools (`base64`, `xxd`, `tar`, `curl`, `nc`).
+- **Fixed `STRICT` Docker Break-Glass**: `docker_container_action` now unlocks behind HITL when a timed Break-Glass window is active on `STRICT`, while keeping `HUMAN-ONLY` permanently blocked.
+- **Enforced `STRICT` Read Scope**: read-only file-reading commands (`cat`, `head`, `tail`, `grep`, `rg`, `find`, etc.) now enforce `read_paths` scope on `STRICT` when Break-Glass is inactive.
+
+### Changed
+- **Relicensed to Apache-2.0** (OSI-approved Open Source) consistently across `LICENSE`, Rust crates, `package.json`, `mcpb/manifest.json`, and app metadata.
+- **MCP Protocol Negotiation**: `initialize` now negotiates supported MCP protocol versions (`2024-11-05`, `2025-03-26`, `2025-06-18`).
+- **Onboarding & UX Cleanups**: `McpSetupModal` now opens on `Claude Code` (with `.mcpb` guidance in `Claude Desktop`), removed local test defaults from `ConnectDialog`, defaulted `Approve & Auto` scope safely to `files_only`, added an onboarding hint to `list_available_hosts` when empty, and removed unused `i18next` scaffolding.
+- **Supply Chain CI**: pinned all GitHub Actions to 40-char commit SHAs (Node 24 native, zero deprecation warnings), added `cargo clippy` and `cargo check --workspace --tests` in CI.
+
 ## [0.1.1] - 2026-12-19
 
 ### Added
