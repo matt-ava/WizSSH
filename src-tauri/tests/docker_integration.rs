@@ -721,7 +721,18 @@ async fn integration_ssh_sftp_sudo_and_mcp_against_docker() {
     let ws_ctx_json: Value =
         serde_json::from_str(ws_ctx_resp["result"]["content"][0]["text"].as_str().unwrap())
             .expect("valid workspace context json");
-    assert!(ws_ctx_json["sessions"].as_array().unwrap().len() >= 1);
+    let ws_sessions = ws_ctx_json["sessions"].as_array().unwrap();
+    assert!(!ws_sessions.is_empty());
+    let prod_sess = ws_sessions
+        .iter()
+        .find(|s| s["host_alias"] == "prod-ubuntu")
+        .expect("prod-ubuntu session visible");
+    assert_eq!(prod_sess["read_only"], true);
+    assert_eq!(prod_sess["can_write_now"], false);
+    if let Some(dev_sess) = ws_sessions.iter().find(|s| s["host_alias"] == "dev-alpine") {
+        assert_eq!(dev_sess["read_only"], false);
+        assert_eq!(dev_sess["can_write_now"], true);
+    }
 
     // 7h. Surgical `edits` in `propose_file_edit` patches only targeted text on DEV session
     if let Some(alpine_sid) = ws_ctx_json["sessions"]
