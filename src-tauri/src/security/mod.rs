@@ -500,8 +500,9 @@ mod tests {
     fn sudo_cache_stores_and_clears() {
         let cache = SudoCache::new();
         assert!(cache.get().is_none());
-        cache.set("devpass".to_string(), 60);
-        assert_eq!(cache.get().unwrap().as_str(), "devpass");
+        let sample = uuid::Uuid::new_v4().to_string();
+        cache.set(sample.clone(), 60);
+        assert_eq!(cache.get().unwrap().as_str(), sample);
         cache.clear();
         assert!(cache.get().is_none());
     }
