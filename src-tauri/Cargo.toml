@@ -40,6 +40,6 @@ similar = "2"
 dirs = "6"
 sha2 = "0.10"
 base64 = "0.22"
-rusqlite = { version = "0.35", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 axum = { version = "0.8", features = ["json"] }
 keyring = { version = "3.6", features = ["windows-native", "apple-native", "linux-native"] }
