@@ -3,7 +3,7 @@
   "name": "io.github.matt-ava/wizssh",
   "title": "WizSSH",
   "description": "Native SSH/SFTP workspace with a local Zero-Trust MCP firewall, Secret Shield, HITL Diff & audit.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "websiteUrl": "https://github.com/matt-ava/WizSSH",
   "repository": {
     "url": "https://github.com/matt-ava/WizSSH",
@@ -22,7 +22,7 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/matt-ava/WizSSH/releases/download/v0.2.0/wizssh-mcp-v0.2.0.mcpb",
+      "identifier": "https://github.com/matt-ava/WizSSH/releases/download/v0.3.0/wizssh-mcp-v0.3.0.mcpb",
       "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "transport": {
         "type": "stdio"

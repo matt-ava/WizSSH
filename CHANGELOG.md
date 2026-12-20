@@ -4,6 +4,23 @@ All notable changes to **WizSSH** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-20
+
+### Security
+- **Explicit Allowlist for `OPEN` Fast Auto-Approve**: replaced heuristic fast-auto-approve with an explicit per-profile TOML allowlist (`commands.fast_auto_approve_allow`, configurable in *Policy Editor* for `Open` profiles, rejecting wildcard `*` and stripped from non-`Open` profiles) backed by defense-in-depth blocks (`find`, `xargs`, `sed`, `docker run/exec/cp/inspect`, `git -c`, `make`).
+- **Mandatory HITL & Blocklist for Per-Call `env`**: expanded blocked environment variables (`LD_*`, `DYLD_*`, `BASH_FUNC_*`, `GIT_CONFIG_*`, etc.), validated path-like `env` values against Secret Shield, blocked `env` on `Strict` without Break-Glass, and required visible HITL review in the approval modal whenever `env` is non-empty.
+- **Fail-Closed TOCTOU & `STRICT read_paths` Enforcement**: `propose_file_edit` and `rollback_file` now abort fail-closed on post-HITL hash mismatch or unexpected remote file creation; `Strict` read-only file commands now enforce `read_paths` across bare relative paths and implicit `cwd`; `search_files` replaced greedy regex parsing with a non-greedy parser and symlink-canonicalized prefix checks.
+- **Expanded Secret Shield & Local Data Hardening**: added persistence/indirect-execution targets (`.bashrc`, `.bash_profile`, `.profile`, `.zshrc`, `.git/hooks/**`, `/etc/cron*`, `/var/spool/cron/**`) to `deny_paths`; enforced `0o700`/`0o600` Unix permissions on `data_dir`, SQLite DBs, `known_hosts.json`, and `mcp_token`; forced corrupted `workspace.db` profile tiers to fail closed to `Human-Only`; enforced loopback `Host`/`Origin` validation on `/health`; ensured OpenSSH `@revoked` overrides cached `known_hosts` trust.
+
+### Added
+- **Real-World SSH Config & Agent Support**: added `IdentityAgent` support (1Password SSH Agent auto-detection, custom Unix sockets / Windows named pipes, `SSH_AUTH_SOCK`, `$VAR`, `none`, persisted per host and editable in *Connect Dialog*), `IdentitiesOnly`, multi-`IdentityFile` iteration with OpenSSH agent-first authentication, expanded agent key scanning (up to 32 keys prioritizing configured `.pub` identities), OpenSSH top-to-bottom first-match-wins `Host` precedence, multi-level `Include` globs, and `known_hosts` wildcard/negation host matching.
+- **Zero-Friction Onboarding & Zero-Telemetry Feedback**: promoted 1-click **Try Firewall Demo** CTA in the empty state and added a discreet **Feedback** link in the status bar via `tauri-plugin-opener` strictly allowlisted to `https://github.com/matt-ava/WizSSH/**`.
+- **Docker Integration CI & Stable Release Aliases**: added an end-to-end `docker-integration` CI job, fixed `tests/docker-env` bind-mounts (`./keys:/tmp/keys:ro`), and published 4 versionless stable download aliases (`WizSSH-macos-arm64.dmg`, `WizSSH-macos-x64.dmg`, `WizSSH-windows-x64-setup.exe`, `WizSSH-linux-x64.AppImage`) covered by `SHA256SUMS.txt` and SLSA Build Provenance attestations.
+
+### Changed
+- **Modular MCP Core & Compact Tool Schemas**: split `mcp/mod.rs` into focused submodules (`tools_schema`, `resources`, `helpers`, `handlers/{mod,files,exec_ops}`), compacted the 18 tool descriptions (~35% token reduction with automated 1:1 `mcpb/manifest.json` parity test), and exposed `read_only` and `can_write_now` in `get_workspace_context`.
+- **Updated Threat Model & Docs**: aligned `SECURITY.md` and `README.md` with the `v0.3.0` hardening controls, stable download URLs, and explicit client-side security boundaries.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
