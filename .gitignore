@@ -17,7 +17,8 @@ src-tauri/gen/
 src-tauri/binaries/
 
 # Local test SSH keys & ephemeral test state
-tests/docker-env/keys/
+tests/docker-env/keys/*
+!tests/docker-env/keys/.gitkeep
 *.key
 *.pem
 .env

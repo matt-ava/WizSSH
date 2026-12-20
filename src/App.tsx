@@ -12,6 +12,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  MessageSquarePlus,
   Moon,
   Pause,
   Play,
@@ -52,6 +53,7 @@ import {
   onOpenConnectDialog,
   onSessionOpened,
   onTransferProgress,
+  openFeedbackIssue,
   removeBookmark,
   revokeSudo,
   setAutoApprove,
@@ -59,6 +61,7 @@ import {
   sshDisconnect,
   sshReconnect,
   toggleBreakGlass,
+  triggerHitlDemo,
   unhideSshHost,
   type AutoApproveScope,
   type EnvironmentTier,
@@ -1885,7 +1888,7 @@ export function App() {
                 configs safely with Diff &amp; rollback snapshots, and optionally
                 connect your AI IDE with Secret Shield &amp; visual approval.
               </p>
-              <div className="mt-5 flex items-center gap-2">
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
                   onClick={() => openConnectModal(null)}
@@ -1901,6 +1904,15 @@ export function App() {
                 >
                   <Radio className="h-3.5 w-3.5 text-emerald-400" />
                   Connect AI IDE (MCP)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void triggerHitlDemo(null).catch(() => {})}
+                  className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs font-medium text-amber-400 hover:bg-amber-500/20 cursor-pointer"
+                  title="Preview Secret Shield blocking .env and a visual HITL Diff approval with zero SSH setup"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Try Firewall Demo
                 </button>
               </div>
             </div>
@@ -1997,6 +2009,15 @@ export function App() {
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => void openFeedbackIssue(appInfo).catch(() => {})}
+            className="hidden sm:flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] hover:bg-surface-elevated hover:text-foreground cursor-pointer"
+            title="Report a bug or unsupported SSH setup on GitHub Issues (opens external browser; zero telemetry)"
+          >
+            <MessageSquarePlus className="h-3 w-3" />
+            <span>Feedback</span>
+          </button>
           {appInfo && (
             <span className="hidden md:inline font-mono text-[10px]">
               v{appInfo.version} ({appInfo.platform})

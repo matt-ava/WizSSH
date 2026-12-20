@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 export type EnvironmentTier = "dev" | "staging" | "prod" | "locked";
 
@@ -383,6 +384,21 @@ export interface AiActivityEvent {
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function openFeedbackIssue(appInfo: AppInfo | null): Promise<void> {
+  const version = appInfo?.version ?? "unknown";
+  const os = appInfo ? `${appInfo.platform} (${appInfo.arch})` : "unknown";
+  const params = new URLSearchParams({
+    template: "bug_report.md",
+    body: `**WizSSH Version:** v${version}\n**OS / Arch:** ${os}\n\n### What happened / SSH setup feedback\n\n`,
+  });
+  const url = `https://github.com/matt-ava/WizSSH/issues/new?${params.toString()}`;
+  if (isTauriRuntime()) {
+    await openUrl(url);
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
 }
 
 export async function getAppInfo(): Promise<AppInfo> {

@@ -6,7 +6,7 @@ services:
     ports:
       - "127.0.0.1:2221:22"
     volumes:
-      - ./keys/test_ed25519.pub:/tmp/authorized_key.pub:ro
+      - ./keys:/tmp/keys:ro
     restart: unless-stopped
 
   alpine-ssh:
@@ -16,7 +16,7 @@ services:
     ports:
       - "127.0.0.1:2222:22"
     volumes:
-      - ./keys/test_ed25519.pub:/tmp/authorized_key.pub:ro
+      - ./keys:/tmp/keys:ro
     restart: unless-stopped
 
   sftp-only:
@@ -26,5 +26,5 @@ services:
     ports:
       - "127.0.0.1:2223:22"
     volumes:
-      - ./keys/test_ed25519.pub:/tmp/authorized_key.pub:ro
+      - ./keys:/tmp/keys:ro
     restart: unless-stopped

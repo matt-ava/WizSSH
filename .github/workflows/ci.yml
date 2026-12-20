@@ -49,3 +49,35 @@ jobs:
       - run: cargo check --workspace --tests
       - run: cargo clippy --workspace --lib --bins
       - run: cargo build --workspace
+
+  docker-integration:
+    name: Docker SSH & MCP Integration (Ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux Tauri system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsecret-1-dev
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Start isolated localhost Docker SSH fixtures
+        run: |
+          mkdir -p tests/docker-env/keys
+          ssh-keygen -t ed25519 -N "" -f tests/docker-env/keys/test_ed25519
+          docker compose -f tests/docker-env/docker-compose.yml up -d --build
+          for port in 2221 2222 2223; do
+            for i in $(seq 1 30); do
+              if nc -z 127.0.0.1 "$port"; then break; fi
+              sleep 1
+            done
+          done
+      - name: Build proxy binary & run Docker integration suite
+        run: |
+          cargo build -p wizssh-mcp-proxy
+          cargo test --test docker_integration -- --nocapture
+      - name: Tear down Docker fixtures
+        if: always()
+        run: docker compose -f tests/docker-env/docker-compose.yml down -v

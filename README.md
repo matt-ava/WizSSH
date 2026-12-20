@@ -27,7 +27,7 @@
   brew install --cask --no-quarantine matt-ava/tap/wizssh
   ```
 - **Direct installers ([GitHub Releases](https://github.com/matt-ava/WizSSH/releases/latest)):**
-  [macOS Apple Silicon (`.dmg`)](https://github.com/matt-ava/WizSSH/releases/latest/download/WizSSH_0.2.0_aarch64.dmg) · [macOS Intel (`.dmg`)](https://github.com/matt-ava/WizSSH/releases/latest/download/WizSSH_0.2.0_x64.dmg) · [Windows (`.exe`)](https://github.com/matt-ava/WizSSH/releases/latest/download/WizSSH_0.2.0_x64-setup.exe) · [Linux (`.AppImage`)](https://github.com/matt-ava/WizSSH/releases/latest/download/WizSSH_0.2.0_amd64.AppImage) · [All assets &amp; `.deb` / `.rpm` / `.msi`](https://github.com/matt-ava/WizSSH/releases/latest)
+  [macOS Apple Silicon (`.dmg`)](https://github.com/matt-ava/WizSSH/releases/latest/download/WizSSH-macos-arm64.dmg) · [macOS Intel (`.dmg`)](https://github.com/matt-ava/WizSSH/releases/latest/download/WizSSH-macos-x64.dmg) · [Windows (`.exe`)](https://github.com/matt-ava/WizSSH/releases/latest/download/WizSSH-windows-x64-setup.exe) · [Linux (`.AppImage`)](https://github.com/matt-ava/WizSSH/releases/latest/download/WizSSH-linux-x64.AppImage) · [All assets &amp; `.deb` / `.rpm` / `.msi`](https://github.com/matt-ava/WizSSH/releases/latest)
 
 <details>
 <summary>First-run &amp; verification note (unsigned early-release binaries, <code>SHA256SUMS.txt</code> &amp; SLSA Provenance)</summary>
@@ -57,16 +57,16 @@ Open **WizSSH**, connect or save a host (`~/.ssh/config` and `~/.ssh/known_hosts
 ## When to Use WizSSH (and When Not To)
 
 - **Good fit:** You manage ~3–25 Linux VPS/homelab/staging boxes with Claude Code, Cursor, or Claude Desktop and want visual diff review, 1-click rollback, Secret Shield redaction, and per-host guardrails without setting up bastion infrastructure.
-- **Skip it if:** You want a headless 1-line `npx` SSH MCP with no desktop app; you already use server-side RBAC/recording (**Teleport**, **Tailscale SSH**); or you currently need `ProxyCommand` (SSM/`cloudflared`), 1Password `IdentityAgent`, or cross-device sync (not yet implemented).
+- **Skip it if:** You want a headless 1-line `npx` SSH MCP with no desktop app; you already use server-side RBAC/recording (**Teleport**, **Tailscale SSH**); or you currently need `ProxyCommand` (`cloudflared`/AWS SSM — planned next in `v0.3.1`) or cross-device sync.
 
 ---
 
 ## Key Features
 
-- **4 Host-Bound AI Profiles + `Pause AI`**: `Open` (dev + optional hardened Fast Auto-Approve), `Scoped` (approved folders + HITL diff), `Strict` (read-only on `read_paths`, writes & Docker mutations locked behind timed **Break-Glass**), and `Human-Only` (hidden from MCP). Base profiles stay bound to *Edit Host*; sidebar offers 1-click `Pause AI`.
-- **Secret Shield & DLP Redaction**: Deny-first globs (`.env*`, `*.pem`, `*.key`, `id_ed25519*`, `/etc/shadow*`, `.aws/**`, `.kube/config`), symlink canonicalization, post-HITL SHA-256 TOCTOU checks, and regex masking across outputs, previews, and audit rows.
-- **Shell Command Guard**: Splits chains/pipes, recursively unwraps `sudo`/`env`/`sh -c`/`bash -c`, hard-blocks destructive patterns, allows pure stdin pipe filters, and blocks Fast Auto-Approve on globs, shell wrappers, interpreters (`python*`, `node`, `awk`), and encoders (`base64`, `curl`).
-- **Zero-Trust Credentials & `~/.ssh/known_hosts`**: Agents never receive passwords or keys (`connect_saved_host` uses `alias` + `reason`). Reads `~/.ssh/known_hosts` read-only (honoring `@revoked` and key changes) with strict TOFU for new hosts.
+- **4 Host-Bound AI Profiles + `Pause AI`**: `Open` (dev + optional allowlist-based Fast Auto-Approve), `Scoped` (approved folders + HITL diff), `Strict` (read-only on `read_paths`, writes & Docker mutations locked behind timed **Break-Glass**), and `Human-Only` (hidden from MCP). Base profiles stay bound to *Edit Host*; sidebar offers 1-click `Pause AI`.
+- **Secret Shield & DLP Redaction**: Deny-first globs (`.env*`, `*.pem`, `*.key`, `id_ed25519*`, `/etc/shadow*`, `.aws/**`, `.kube/config`, `.bashrc`/`.profile`, `.git/hooks/**`, cron), symlink canonicalization, fail-closed post-HITL SHA-256 TOCTOU checks on edits & rollbacks, and regex masking across outputs, previews, and audit rows.
+- **Shell Command Guard**: Splits chains/pipes, recursively unwraps `sudo`/`env`/`sh -c`/`bash -c`, hard-blocks destructive patterns, enforces strict allowlists on `OPEN` Fast Auto-Approve, requires visible HITL review on any per-call `env` injection, and enforces `read_paths` on `STRICT` file-reading commands.
+- **Zero-Trust Credentials, `IdentityAgent` & `~/.ssh/known_hosts`**: Agents never receive passwords or keys (`connect_saved_host` uses `alias` + `reason`). Supports `IdentityAgent` (1Password SSH Agent & custom Unix sockets/Windows named pipes), `IdentitiesOnly`, multi-`IdentityFile`, multi-hop `ProxyJump`, and read-only `~/.ssh/known_hosts` (wildcards, hashed entries, `@revoked` precedence) with strict TOFU for new hosts.
 - **Native Ops Workspace**: Virtualized SFTP browser, CodeMirror 6 Quick Editor + pre-write snapshots, synced PTY terminal (`xterm.js`), Linux health triage, standalone Docker view, and a local SQLite SHA-256 hash-chained audit log (`CSV` / `JSONL` / `Markdown` / `.sh` exports).
 
 <details>
@@ -119,7 +119,7 @@ cargo check --workspace --tests
 mkdir -p tests/docker-env/keys
 ssh-keygen -t ed25519 -N "" -f tests/docker-env/keys/test_ed25519
 docker compose -f tests/docker-env/docker-compose.yml up -d --build
-cargo test --test docker_integration -- --ignored
+cargo test --test docker_integration
 ```
 
 </details>

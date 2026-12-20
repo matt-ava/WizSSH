@@ -93,6 +93,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
             let emitter: Arc<dyn mcp::UiEventEmitter> = Arc::new(TauriUiEmitter {
                 app: app.handle().clone(),

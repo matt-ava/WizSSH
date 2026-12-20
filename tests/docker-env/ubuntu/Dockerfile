@@ -37,7 +37,7 @@ RUN mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled /var/log/nginx 
     && chown dev:dev /home/dev/notes.txt
 
 # Entrypoint installs mounted public key if present, then launches sshd
-RUN printf '#!/bin/sh\nset -e\nif [ -f /tmp/authorized_key.pub ]; then\n  mkdir -p /home/dev/.ssh\n  cp /tmp/authorized_key.pub /home/dev/.ssh/authorized_keys\n  chown -R dev:dev /home/dev/.ssh\n  chmod 700 /home/dev/.ssh\n  chmod 600 /home/dev/.ssh/authorized_keys\nfi\nexec /usr/sbin/sshd -D -e\n' > /entrypoint.sh \
+RUN printf '#!/bin/sh\nset -e\nif [ -f /tmp/keys/test_ed25519.pub ]; then\n  mkdir -p /home/dev/.ssh\n  cp /tmp/keys/test_ed25519.pub /home/dev/.ssh/authorized_keys\n  chown -R dev:dev /home/dev/.ssh\n  chmod 700 /home/dev/.ssh\n  chmod 600 /home/dev/.ssh/authorized_keys\nfi\nexec /usr/sbin/sshd -D -e\n' > /entrypoint.sh \
     && chmod +x /entrypoint.sh
 
 EXPOSE 22

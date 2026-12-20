@@ -222,10 +222,11 @@ jobs:
               f.write("\n")
           PY
 
-      - name: Upload MCPB, server.json & generate SHA256SUMS.txt
+      - name: Upload MCPB, server.json, stable aliases & generate SHA256SUMS.txt
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          VERSION: ${{ needs.create-release.outputs.version }}
           TAG: ${{ needs.create-release.outputs.tag_name }}
         run: |
           set -euo pipefail
@@ -265,6 +266,24 @@ jobs:
                   "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" \
                   -o "release-assets/${asset_name}"
               done
+
+          # Publish versionless stable download aliases (covered by SHA256SUMS.txt & SLSA attestations)
+          publish_alias() {
+            local src="release-assets/$1"
+            local dst_name="$2"
+            if [ -f "${src}" ]; then
+              cp "${src}" "release-assets/${dst_name}"
+              upload_asset "release-assets/${dst_name}" "${dst_name}" "application/octet-stream"
+            else
+              echo "Error: expected source installer ${src} not found for alias ${dst_name}" >&2
+              exit 1
+            fi
+          }
+
+          publish_alias "WizSSH_${VERSION}_aarch64.dmg" "WizSSH-macos-arm64.dmg"
+          publish_alias "WizSSH_${VERSION}_x64.dmg" "WizSSH-macos-x64.dmg"
+          publish_alias "WizSSH_${VERSION}_x64-setup.exe" "WizSSH-windows-x64-setup.exe"
+          publish_alias "WizSSH_${VERSION}_amd64.AppImage" "WizSSH-linux-x64.AppImage"
 
           (cd release-assets && LC_ALL=C shasum -a 256 * > ../SHA256SUMS.txt)
           cat SHA256SUMS.txt
