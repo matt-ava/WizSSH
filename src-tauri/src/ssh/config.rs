@@ -17,6 +17,10 @@ pub struct SshHostConfig {
     pub identity_file: Option<String>,
     #[serde(default)]
     pub identity_files: Vec<String>,
+    #[serde(default)]
+    pub identity_agent: Option<String>,
+    #[serde(default)]
+    pub identities_only: bool,
     pub proxy_jump: Option<String>,
     pub forward_agent: bool,
     pub inferred_env: EnvironmentTier,
@@ -129,8 +133,8 @@ pub(crate) fn ssh_wildcard_match(pattern: &str, text: &str) -> bool {
     dp[p.len()][t.len()]
 }
 
-/// Evaluates OpenSSH `Host` pattern list (`*`, `?`, and `!negated` patterns).
-fn ssh_host_pattern_matches(patterns: &[String], alias: &str) -> bool {
+/// Evaluates OpenSSH `Host` / `known_hosts` pattern list (`*`, `?`, and `!negated` patterns).
+pub(crate) fn ssh_host_pattern_matches(patterns: &[String], alias: &str) -> bool {
     let mut positive_matched = false;
     for pat in patterns {
         if let Some(neg) = pat.strip_prefix('!') {
@@ -163,6 +167,8 @@ struct PartialBlock {
     port: Option<u16>,
     user: Option<String>,
     identity_files: Vec<String>,
+    identity_agent: Option<String>,
+    identities_only: Option<bool>,
     proxy_jump: Option<String>,
     forward_agent: Option<bool>,
 }
@@ -238,6 +244,24 @@ pub fn parse_ssh_config_str(content: &str, source_label: &str) -> Vec<SshHostCon
                     }
                 }
             }
+            "identityagent" => {
+                if let Some(b) = current.as_mut() {
+                    let cleaned = if unquoted.eq_ignore_ascii_case("none")
+                        || unquoted == "SSH_AUTH_SOCK"
+                        || unquoted.starts_with('$')
+                    {
+                        unquoted.to_string()
+                    } else {
+                        expand_tilde(unquoted)
+                    };
+                    b.identity_agent = Some(cleaned);
+                }
+            }
+            "identitiesonly" => {
+                if let Some(b) = current.as_mut() {
+                    b.identities_only = Some(unquoted.eq_ignore_ascii_case("yes"));
+                }
+            }
             "proxyjump" => {
                 if let Some(b) = current.as_mut() {
                     b.proxy_jump = Some(unquoted.to_string());
@@ -280,31 +304,15 @@ pub fn parse_ssh_config_str(content: &str, source_label: &str) -> Vec<SshHostCon
         let mut user: Option<String> = None;
         let mut proxy_jump: Option<String> = None;
         let mut forward_agent: Option<bool> = None;
+        let mut identity_agent: Option<String> = None;
+        let mut identities_only: Option<bool> = None;
         let mut identity_files: Vec<String> = Vec::new();
 
-        // Specific blocks first -> partial wildcard blocks -> global `Host *` blocks (first-match-wins within each tier)
-        let is_global_star = |b: &PartialBlock| b.patterns.len() == 1 && b.patterns[0] == "*";
-        let is_wildcard = |b: &PartialBlock| {
-            b.patterns
-                .iter()
-                .any(|p| p.contains('*') || p.contains('?') || p.starts_with('!'))
-        };
-
-        let ordered_blocks = blocks
+        // True OpenSSH precedence: strict top-to-bottom first-match-wins across all matching Host blocks.
+        for b in blocks
             .iter()
-            .filter(|b| !is_wildcard(b) && ssh_host_pattern_matches(&b.patterns, &alias))
-            .chain(
-                blocks
-                    .iter()
-                    .filter(|b| is_wildcard(b) && !is_global_star(b) && ssh_host_pattern_matches(&b.patterns, &alias)),
-            )
-            .chain(
-                blocks
-                    .iter()
-                    .filter(|b| is_global_star(b)),
-            );
-
-        for b in ordered_blocks {
+            .filter(|b| ssh_host_pattern_matches(&b.patterns, &alias))
+        {
             if raw_hostname.is_none() {
                 raw_hostname = b.hostname.clone();
             }
@@ -319,6 +327,12 @@ pub fn parse_ssh_config_str(content: &str, source_label: &str) -> Vec<SshHostCon
             }
             if forward_agent.is_none() {
                 forward_agent = b.forward_agent;
+            }
+            if identity_agent.is_none() {
+                identity_agent = b.identity_agent.clone();
+            }
+            if identities_only.is_none() {
+                identities_only = b.identities_only;
             }
             for idf in &b.identity_files {
                 if !identity_files.contains(idf) {
@@ -341,6 +355,13 @@ pub fn parse_ssh_config_str(content: &str, source_label: &str) -> Vec<SshHostCon
             .into_iter()
             .map(|p| expand_ssh_tokens(&p, &alias, &hostname, resolved_port, &resolved_user))
             .collect();
+        let resolved_agent = identity_agent.map(|a| {
+            if a.eq_ignore_ascii_case("none") || a == "SSH_AUTH_SOCK" || a.starts_with('$') {
+                a
+            } else {
+                expand_ssh_tokens(&a, &alias, &hostname, resolved_port, &resolved_user)
+            }
+        });
         let identity_file = resolved_identities.first().cloned();
         let inferred_env = infer_environment_from_alias(&alias);
         let is_git_host = is_git_forge_host(&alias, &hostname, &resolved_user);
@@ -352,6 +373,8 @@ pub fn parse_ssh_config_str(content: &str, source_label: &str) -> Vec<SshHostCon
             user: resolved_user,
             identity_file,
             identity_files: resolved_identities,
+            identity_agent: resolved_agent,
+            identities_only: identities_only.unwrap_or(false),
             proxy_jump,
             forward_agent: forward_agent.unwrap_or(false),
             inferred_env,
@@ -413,6 +436,28 @@ pub fn parse_jump_hop(
     )
 }
 
+fn collect_glob_files_recursive(
+    dir: &Path,
+    matcher: &globset::GlobMatcher,
+    depth: usize,
+    out: &mut Vec<PathBuf>,
+) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_glob_files_recursive(&p, matcher, depth + 1, out);
+        } else if p.is_file() && matcher.is_match(p.to_string_lossy().replace('\\', "/")) {
+            out.push(p);
+        }
+    }
+}
+
 fn expand_include_paths(pattern: &str, current_dir: &Path) -> Vec<PathBuf> {
     let expanded = expand_tilde(pattern);
     let raw_pb = PathBuf::from(&expanded);
@@ -420,7 +465,7 @@ fn expand_include_paths(pattern: &str, current_dir: &Path) -> Vec<PathBuf> {
         raw_pb
     } else if let Some(home) = dirs::home_dir() {
         let ssh_rel = home.join(".ssh").join(&raw_pb);
-        if ssh_rel.exists() {
+        if ssh_rel.exists() || !current_dir.join(&raw_pb).exists() {
             ssh_rel
         } else {
             current_dir.join(&raw_pb)
@@ -434,21 +479,25 @@ fn expand_include_paths(pattern: &str, current_dir: &Path) -> Vec<PathBuf> {
         return if abs_pb.is_file() { vec![abs_pb] } else { Vec::new() };
     }
 
-    let Some(parent) = abs_pb.parent() else {
+    // Walk upward to the deepest concrete ancestor containing no glob wildcards (supports `conf.d/*/*.conf`)
+    let mut base = abs_pb.as_path();
+    while let Some(parent) = base.parent() {
+        let s = base.to_string_lossy();
+        if !s.contains('*') && !s.contains('?') && !s.contains('[') {
+            break;
+        }
+        base = parent;
+    }
+    if !base.is_dir() {
         return Vec::new();
-    };
+    }
+
     let Ok(glob) = Glob::new(&abs_str) else {
         return Vec::new();
     };
     let matcher = glob.compile_matcher();
-    let Ok(entries) = fs::read_dir(parent) else {
-        return Vec::new();
-    };
-    let mut matched: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && matcher.is_match(p.to_string_lossy().replace('\\', "/")))
-        .collect();
+    let mut matched = Vec::new();
+    collect_glob_files_recursive(base, &matcher, 0, &mut matched);
     matched.sort();
     matched
 }
@@ -514,12 +563,8 @@ mod tests {
 
     #[test]
     fn parses_ssh_config_with_wildcards_and_infers_env() {
+        // Per OpenSSH ssh_config(5), specific hosts come before global `Host *` defaults (first-match-wins).
         let cfg = r#"
-Host *
-    User ops
-    Port 2222
-    ForwardAgent yes
-
 Host prod-web-01
     HostName 10.0.1.10
     IdentityFile ~/.ssh/id_ed25519
@@ -540,6 +585,11 @@ Host github.com
 Host gitlab-corp
     HostName gitlab.company.internal
     User git
+
+Host *
+    User ops
+    Port 2222
+    ForwardAgent yes
 "#;
         let hosts = parse_ssh_config_str(cfg, "test");
         assert_eq!(hosts.len(), 5);
@@ -560,6 +610,53 @@ Host gitlab-corp
         assert_eq!(hosts[2].alias, "dev-box");
         assert_eq!(hosts[2].user, "dev");
         assert_eq!(hosts[2].inferred_env, EnvironmentTier::Dev);
+    }
+
+    #[test]
+    fn parses_identity_agent_identities_only_openssh_precedence_and_nested_includes() {
+        // Strict OpenSSH first-match-wins: wildcard block placed ABOVE a specific block wins for shared keys
+        let cfg = r#"
+Host *.eu.internal
+    User first_wins
+    IdentityAgent "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+    IdentitiesOnly yes
+
+Host api.eu.internal
+    HostName 10.10.1.5
+    User second_ignored
+    IdentityFile ~/.ssh/id_eu_primary
+    IdentityFile ~/.ssh/id_eu_backup
+"#;
+        let hosts = parse_ssh_config_str(cfg, "test");
+        let api = hosts.iter().find(|h| h.alias == "api.eu.internal").unwrap();
+        assert_eq!(api.user, "first_wins");
+        assert!(api.identities_only);
+        assert!(api
+            .identity_agent
+            .as_deref()
+            .is_some_and(|s| s.ends_with("agent.sock")));
+        assert_eq!(api.identity_files.len(), 2);
+
+        // Multi-level Include glob (`conf.d/*/*.conf`)
+        let tmp = std::env::temp_dir().join(format!("wizssh_inc_{}", uuid::Uuid::new_v4()));
+        let nested = tmp.join("conf.d").join("team-a");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(
+            nested.join("web.conf"),
+            "Host nested-web\n    HostName 10.99.0.1\n    User deploy\n",
+        )
+        .unwrap();
+        let main_cfg = tmp.join("config");
+        let glob_pat = tmp
+            .join("conf.d")
+            .join("*")
+            .join("*.conf")
+            .to_string_lossy()
+            .replace('\\', "/");
+        std::fs::write(&main_cfg, format!("Include {glob_pat}\n")).unwrap();
+        let inc_hosts = load_ssh_config_file(&main_cfg);
+        assert!(inc_hosts.iter().any(|h| h.alias == "nested-web" && h.user == "deploy"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

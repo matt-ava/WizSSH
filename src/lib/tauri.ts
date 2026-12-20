@@ -84,6 +84,7 @@ export interface OpenConnectDialogEvent {
   user: string;
   auth_kind: "password" | "key_file" | "ssh_agent";
   key_path: string | null;
+  identity_agent?: string | null;
   proxy_jump: string | null;
   environment: EnvironmentTier;
   has_saved_secret: boolean;
@@ -101,6 +102,7 @@ export interface SavedHostProfile {
   user: string;
   auth_kind: "password" | "key_file" | "ssh_agent";
   key_path: string | null;
+  identity_agent?: string | null;
   proxy_jump?: string | null;
   environment: EnvironmentTier;
   has_saved_secret: boolean;
@@ -131,6 +133,8 @@ export interface SshHostConfig {
   user: string;
   identity_file: string | null;
   identity_files?: string[];
+  identity_agent?: string | null;
+  identities_only?: boolean;
   proxy_jump: string | null;
   forward_agent: boolean;
   inferred_env: EnvironmentTier;
@@ -140,8 +144,20 @@ export interface SshHostConfig {
 
 export type AuthMethod =
   | { method: "password"; password: string }
-  | { method: "key_file"; path: string; passphrase: string | null }
-  | { method: "ssh_agent" };
+  | {
+      method: "key_file";
+      path: string;
+      passphrase: string | null;
+      extra_paths?: string[];
+      identity_agent?: string | null;
+      identities_only?: boolean;
+    }
+  | {
+      method: "ssh_agent";
+      identity_agent?: string | null;
+      identity_files?: string[];
+      identities_only?: boolean;
+    };
 
 export interface SessionSummary {
   session_id: string;

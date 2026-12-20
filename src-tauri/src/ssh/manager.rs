@@ -399,7 +399,7 @@ impl SessionManager {
 
         if let Some(sess) = removed {
             sess.sudo_cache.clear();
-            *sess.auth_snapshot.write().await = AuthMethod::SshAgent;
+            *sess.auth_snapshot.write().await = AuthMethod::default_ssh_agent();
             if let Some(tx) = sess.pty_tx.write().await.take() {
                 let _ = tx.send(PtyCommand::Close);
             }
@@ -427,7 +427,7 @@ impl SessionManager {
         *self.active_session_id.write().await = None;
         for sess in all {
             sess.sudo_cache.clear();
-            *sess.auth_snapshot.write().await = AuthMethod::SshAgent;
+            *sess.auth_snapshot.write().await = AuthMethod::default_ssh_agent();
             if let Some(tx) = sess.pty_tx.write().await.take() {
                 let _ = tx.send(PtyCommand::Close);
             }

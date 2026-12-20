@@ -103,6 +103,9 @@ async fn integration_ssh_sftp_sudo_and_mcp_against_docker() {
             AuthMethod::KeyFile {
                 path: key_path.clone(),
                 passphrase: None,
+                extra_paths: Vec::new(),
+                identity_agent: Some("none".into()),
+                identities_only: true,
             },
             EnvironmentTier::Prod,
             false,
@@ -124,6 +127,9 @@ async fn integration_ssh_sftp_sudo_and_mcp_against_docker() {
             AuthMethod::KeyFile {
                 path: key_path.clone(),
                 passphrase: None,
+                extra_paths: Vec::new(),
+                identity_agent: Some("none".into()),
+                identities_only: true,
             },
             EnvironmentTier::Prod,
             true,
@@ -325,6 +331,9 @@ async fn integration_ssh_sftp_sudo_and_mcp_against_docker() {
                 AuthMethod::KeyFile {
                     path: key_path.clone(),
                     passphrase: None,
+                    extra_paths: Vec::new(),
+                    identity_agent: Some("none".into()),
+                    identities_only: true,
                 },
                 EnvironmentTier::Dev,
                 true,

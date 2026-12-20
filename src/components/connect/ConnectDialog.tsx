@@ -75,6 +75,9 @@ export function ConnectDialog() {
   >("key_file");
   const [password, setPassword] = useState("");
   const [keyPath, setKeyPath] = useState("");
+  const [extraKeyPaths, setExtraKeyPaths] = useState<string[]>([]);
+  const [identityAgent, setIdentityAgent] = useState("");
+  const [identitiesOnly, setIdentitiesOnly] = useState(false);
   const [passphrase, setPassphrase] = useState("");
   const [proxyJump, setProxyJump] = useState("");
   const [env, setEnv] = useState<EnvironmentTier>("dev");
@@ -120,6 +123,7 @@ export function ConnectDialog() {
         user: user.trim(),
         auth_kind: authKind,
         key_path: authKind === "key_file" ? keyPath.trim() || null : null,
+        identity_agent: identityAgent.trim() || null,
         proxy_jump: proxyJump.trim() || null,
         environment: env,
         has_saved_secret: Boolean(secretToStore),
@@ -170,8 +174,19 @@ export function ConnectDialog() {
                 method: "key_file",
                 path: keyPath,
                 passphrase: passphrase.trim() ? passphrase : null,
+                extra_paths: extraKeyPaths,
+                identity_agent: identityAgent.trim() || null,
+                identities_only: identitiesOnly,
               }
-            : { method: "ssh_agent" });
+            : {
+                method: "ssh_agent",
+                identity_agent: identityAgent.trim() || null,
+                identity_files: [
+                  ...(keyPath.trim() ? [keyPath.trim()] : []),
+                  ...extraKeyPaths,
+                ],
+                identities_only: identitiesOnly,
+              });
 
       const finalAlias =
         (overrides?.alias ?? alias).trim() || `${targetUser}@${targetHostname}`;
@@ -243,10 +258,20 @@ export function ConnectDialog() {
       const pPort = connectPrefill.port ?? 22;
       const pUser = connectPrefill.user ?? "root";
       const pEnv = connectPrefill.inferred_env ?? "dev";
+      const pAgent = connectPrefill.identity_agent ?? "";
+      const pKeyFiles = connectPrefill.identity_files ?? [];
+      const pKeyPath = connectPrefill.identity_file ?? pKeyFiles[0] ?? "";
+      const pExtraKeys = pKeyFiles.filter((k) => k && k !== pKeyPath);
+      const pIdentitiesOnly = Boolean(connectPrefill.identities_only);
+      const agentExplicitlyConfigured =
+        Boolean(pAgent.trim()) && pAgent.trim().toLowerCase() !== "none";
       const inferredKind =
         connectPrefill.auth_kind ??
-        (connectPrefill.source === "docker-env" ? "password" : "key_file");
-      const pKeyPath = connectPrefill.identity_file ?? "";
+        (connectPrefill.source === "docker-env"
+          ? "password"
+          : agentExplicitlyConfigured || !pKeyPath
+            ? "ssh_agent"
+            : "key_file");
       const pProxyJump = connectPrefill.proxy_jump ?? "";
       const rp = connectPrefill.extra_read_paths ?? [];
       const wp = connectPrefill.extra_write_paths ?? [];
@@ -258,6 +283,9 @@ export function ConnectDialog() {
       setEnv(pEnv);
       setAuthKind(inferredKind);
       setKeyPath(pKeyPath);
+      setExtraKeyPaths(pExtraKeys);
+      setIdentityAgent(pAgent);
+      setIdentitiesOnly(pIdentitiesOnly);
       setProxyJump(pProxyJump);
       setSaveProfile(!isQuick);
       setSaveSecretKeychain(Boolean(connectPrefill.has_saved_secret));
@@ -285,8 +313,20 @@ export function ConnectDialog() {
                 inferredKind === "password"
                   ? { method: "password", password: sec }
                   : inferredKind === "key_file"
-                    ? { method: "key_file", path: pKeyPath, passphrase: sec }
-                    : { method: "ssh_agent" };
+                    ? {
+                        method: "key_file",
+                        path: pKeyPath,
+                        passphrase: sec,
+                        extra_paths: pExtraKeys,
+                        identity_agent: pAgent.trim() || null,
+                        identities_only: pIdentitiesOnly,
+                      }
+                    : {
+                        method: "ssh_agent",
+                        identity_agent: pAgent.trim() || null,
+                        identity_files: pKeyFiles,
+                        identities_only: pIdentitiesOnly,
+                      };
               void runConnect(false, {
                 alias: pAlias,
                 hostname: pHostname,
@@ -318,8 +358,20 @@ export function ConnectDialog() {
         ) {
           const auth: AuthMethod =
             inferredKind === "ssh_agent"
-              ? { method: "ssh_agent" }
-              : { method: "key_file", path: pKeyPath, passphrase: null };
+              ? {
+                  method: "ssh_agent",
+                  identity_agent: pAgent.trim() || null,
+                  identity_files: pKeyFiles,
+                  identities_only: pIdentitiesOnly,
+                }
+              : {
+                  method: "key_file",
+                  path: pKeyPath,
+                  passphrase: null,
+                  extra_paths: pExtraKeys,
+                  identity_agent: pAgent.trim() || null,
+                  identities_only: pIdentitiesOnly,
+                };
           void runConnect(false, {
             alias: pAlias,
             hostname: pHostname,
@@ -343,6 +395,9 @@ export function ConnectDialog() {
       setAuthKind("key_file");
       setPassword("");
       setKeyPath("");
+      setExtraKeyPaths([]);
+      setIdentityAgent("");
+      setIdentitiesOnly(false);
       setPassphrase("");
       setProxyJump("");
       setExtraReadText("");
@@ -803,9 +858,23 @@ export function ConnectDialog() {
             )}
 
             {authKind === "ssh_agent" && (
-              <div className="rounded-md border bg-surface-elevated/40 p-2 text-[11px] text-muted">
-                Uses Windows OpenSSH Agent (<code>openssh-ssh-agent</code>) or
-                Unix <code>$SSH_AUTH_SOCK</code>.
+              <div className="space-y-2">
+                <label className="block space-y-1">
+                  <span className="text-muted">
+                    IdentityAgent Socket / Named Pipe{" "}
+                    <span className="opacity-70">(optional — auto-detects 1Password / OS agent)</span>
+                  </span>
+                  <input
+                    value={identityAgent}
+                    onChange={(e) => setIdentityAgent(e.target.value)}
+                    placeholder="~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+                    className="w-full rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs outline-none focus:border-primary"
+                  />
+                </label>
+                <div className="rounded-md border bg-surface-elevated/40 p-2 text-[11px] text-muted">
+                  Leave empty to use Windows OpenSSH/1Password Agent (<code>openssh-ssh-agent</code>),
+                  Unix <code>$SSH_AUTH_SOCK</code>, or auto-detected 1Password socket.
+                </div>
               </div>
             )}
           </div>

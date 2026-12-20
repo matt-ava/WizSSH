@@ -101,9 +101,37 @@ pub type SshResult<T> = Result<T, SshError>;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum AuthMethod {
-    Password { password: String },
-    KeyFile { path: String, passphrase: Option<String> },
-    SshAgent,
+    Password {
+        password: String,
+    },
+    KeyFile {
+        path: String,
+        passphrase: Option<String>,
+        #[serde(default)]
+        extra_paths: Vec<String>,
+        #[serde(default)]
+        identity_agent: Option<String>,
+        #[serde(default)]
+        identities_only: bool,
+    },
+    SshAgent {
+        #[serde(default)]
+        identity_agent: Option<String>,
+        #[serde(default)]
+        identity_files: Vec<String>,
+        #[serde(default)]
+        identities_only: bool,
+    },
+}
+
+impl AuthMethod {
+    pub fn default_ssh_agent() -> Self {
+        Self::SshAgent {
+            identity_agent: None,
+            identity_files: Vec::new(),
+            identities_only: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -231,15 +259,18 @@ pub(crate) fn check_openssh_known_hosts_file(
     let host_lower = host.trim().to_ascii_lowercase();
     let bracketed = format!("[{host_lower}]:{port}");
 
-    let matches_plain_host = |hosts_field: &str| -> bool {
-        hosts_field.split(',').any(|entry| {
-            let e = entry.trim().to_ascii_lowercase();
-            if port == 22 {
-                e == host_lower || e == bracketed
-            } else {
-                e == bracketed
-            }
-        })
+    let matches_known_host = |hosts_field: &str| -> bool {
+        let patterns: Vec<String> = hosts_field
+            .split(',')
+            .map(|e| e.trim().to_ascii_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect();
+        if port == 22 {
+            crate::ssh::config::ssh_host_pattern_matches(&patterns, &host_lower)
+                || crate::ssh::config::ssh_host_pattern_matches(&patterns, &bracketed)
+        } else {
+            crate::ssh::config::ssh_host_pattern_matches(&patterns, &bracketed)
+        }
     };
 
     // Pass 2: fast native check via `russh` (handles OpenSSH `|1|salt|hash` HMAC-SHA1 entries).
@@ -266,7 +297,7 @@ pub(crate) fn check_openssh_known_hosts_file(
         else {
             continue;
         };
-        if !matches_plain_host(hosts_field) {
+        if !matches_known_host(hosts_field) {
             continue;
         }
         let Ok(recorded) = PublicKey::from_openssh(&format!("{key_type} {key_b64}")) else {
@@ -414,22 +445,116 @@ async fn authenticate_handle(
             }
             Ok(false)
         }
-        AuthMethod::KeyFile { path, passphrase } => {
-            let key = load_secret_key(Path::new(path), passphrase.as_deref())
-                .map_err(|e| SshError::Auth(format!("failed to load private key: {e}")))?;
+        AuthMethod::KeyFile {
+            path,
+            passphrase,
+            extra_paths,
+            identity_agent,
+            identities_only,
+        } => {
+            let mut key_paths: Vec<String> = Vec::new();
+            if !path.trim().is_empty() {
+                key_paths.push(path.trim().to_string());
+            }
+            for extra in extra_paths {
+                let t = extra.trim();
+                if !t.is_empty() && !key_paths.iter().any(|k| k == t) {
+                    key_paths.push(t.to_string());
+                }
+            }
+
+            let agent_disabled = identity_agent
+                .as_deref()
+                .is_some_and(|a| a.trim().eq_ignore_ascii_case("none"));
+
+            // OpenSSH behavior: if one of the configured keys is already loaded in the SSH agent
+            // (e.g. 1Password or ssh-add), authenticate via the agent first without needing a passphrase.
+            if !agent_disabled && !key_paths.is_empty() {
+                let matched_pubkeys = load_public_keys_from_paths(&key_paths);
+                if !matched_pubkeys.is_empty() {
+                    if let Ok(true) = authenticate_via_os_agent(
+                        handle,
+                        user,
+                        identity_agent.as_deref(),
+                        &key_paths,
+                        true,
+                    )
+                    .await
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
+
             let hash_alg = handle
                 .best_supported_rsa_hash()
                 .await
                 .map_err(|e| SshError::Auth(e.to_string()))?
                 .flatten();
-            let key_with_hash = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
-            Ok(handle
-                .authenticate_publickey(user, key_with_hash)
+
+            let mut last_load_err: Option<String> = None;
+            let mut tried_any_key = false;
+            for kp in &key_paths {
+                let p = Path::new(kp);
+                if !p.exists() {
+                    last_load_err = Some(format!("private key file not found: {kp}"));
+                    continue;
+                }
+                match load_secret_key(p, passphrase.as_deref()) {
+                    Ok(key) => {
+                        tried_any_key = true;
+                        let key_with_hash = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
+                        if handle
+                            .authenticate_publickey(user, key_with_hash)
+                            .await
+                            .map_err(|e| SshError::Auth(e.to_string()))?
+                            .success()
+                        {
+                            return Ok(true);
+                        }
+                    }
+                    Err(e) => {
+                        last_load_err = Some(format!("failed to load private key `{kp}`: {e}"));
+                    }
+                }
+            }
+
+            // If IdentitiesOnly is not set and agent is enabled, fall back to any key in the OS SSH agent
+            if !identities_only && !agent_disabled {
+                if let Ok(true) = authenticate_via_os_agent(
+                    handle,
+                    user,
+                    identity_agent.as_deref(),
+                    &key_paths,
+                    false,
+                )
                 .await
-                .map_err(|e| SshError::Auth(e.to_string()))?
-                .success())
+                {
+                    return Ok(true);
+                }
+            }
+
+            if !tried_any_key {
+                if let Some(err_msg) = last_load_err {
+                    return Err(SshError::Auth(err_msg));
+                }
+            }
+            Ok(false)
         }
-        AuthMethod::SshAgent => authenticate_via_os_agent(handle, user).await,
+        AuthMethod::SshAgent {
+            identity_agent,
+            identity_files,
+            identities_only,
+        } => {
+            authenticate_via_os_agent(
+                handle,
+                user,
+                identity_agent.as_deref(),
+                identity_files,
+                *identities_only,
+            )
+            .await
+        }
     }
 }
 
@@ -439,6 +564,11 @@ async fn authenticate_jump_hop(
     jump_key: Option<&str>,
     target_auth: &AuthMethod,
 ) -> SshResult<bool> {
+    let target_agent = match target_auth {
+        AuthMethod::KeyFile { identity_agent, .. }
+        | AuthMethod::SshAgent { identity_agent, .. } => identity_agent.clone(),
+        AuthMethod::Password { .. } => None,
+    };
     if let Some(key_path) = jump_key {
         let key_auth = AuthMethod::KeyFile {
             path: key_path.to_string(),
@@ -446,6 +576,9 @@ async fn authenticate_jump_hop(
                 AuthMethod::KeyFile { passphrase, .. } => passphrase.clone(),
                 _ => None,
             },
+            extra_paths: Vec::new(),
+            identity_agent: target_agent.clone(),
+            identities_only: false,
         };
         if let Ok(true) = authenticate_handle(handle, jump_user, &key_auth).await {
             return Ok(true);
@@ -454,8 +587,16 @@ async fn authenticate_jump_hop(
     if let Ok(true) = authenticate_handle(handle, jump_user, target_auth).await {
         return Ok(true);
     }
-    if !matches!(target_auth, AuthMethod::SshAgent) {
-        if let Ok(true) = authenticate_via_os_agent(handle, jump_user).await {
+    if !matches!(target_auth, AuthMethod::SshAgent { .. }) {
+        if let Ok(true) = authenticate_via_os_agent(
+            handle,
+            jump_user,
+            target_agent.as_deref(),
+            &[],
+            false,
+        )
+        .await
+        {
             return Ok(true);
         }
     }
@@ -2065,23 +2206,157 @@ fn classify_sftp_error(path: &str, err: String) -> SshError {
     }
 }
 
+/// Resolves an OpenSSH `IdentityAgent` directive (custom socket/pipe, `SSH_AUTH_SOCK`, `$ENV_VAR`,
+/// `~/...` expansion, or platform fallback including well-known 1Password agent sockets on macOS/Linux).
+pub(crate) fn resolve_identity_agent_target(spec: Option<&str>) -> Result<Option<String>, String> {
+    if let Some(raw) = spec.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw.eq_ignore_ascii_case("none") {
+            return Err("SSH agent authentication is disabled (`IdentityAgent none`).".to_string());
+        }
+        if raw == "SSH_AUTH_SOCK" {
+            return Ok(std::env::var("SSH_AUTH_SOCK").ok().filter(|v| !v.is_empty()));
+        }
+        if let Some(var_name) = raw.strip_prefix('$') {
+            let val = std::env::var(var_name).map_err(|_| {
+                format!("IdentityAgent environment variable `${var_name}` is not set")
+            })?;
+            return Ok(Some(val));
+        }
+        let expanded = if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))
+        {
+            if let Some(home) = dirs::home_dir() {
+                home.join(rest).to_string_lossy().into_owned()
+            } else {
+                raw.to_string()
+            }
+        } else {
+            raw.to_string()
+        };
+        #[cfg(windows)]
+        let expanded = expanded.replace('/', "\\");
+        return Ok(Some(expanded));
+    }
+
+    #[cfg(unix)]
+    {
+        if let Ok(sock) = std::env::var("SSH_AUTH_SOCK") {
+            if !sock.trim().is_empty() {
+                return Ok(Some(sock));
+            }
+        }
+        // macOS/Linux GUI apps launched outside a login shell often lack SSH_AUTH_SOCK:
+        // auto-detect well-known 1Password SSH agent sockets if present on disk.
+        if let Some(home) = dirs::home_dir() {
+            let candidates = [
+                home.join("Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"),
+                home.join(".1password/agent.sock"),
+            ];
+            for c in candidates {
+                if c.exists() {
+                    return Ok(Some(c.to_string_lossy().into_owned()));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    #[cfg(windows)]
+    {
+        Ok(Some(r"\\.\pipe\openssh-ssh-agent".to_string()))
+    }
+}
+
+/// Loads OpenSSH public keys from configured `IdentityFile` paths (checking `<path>.pub`, `<path>`
+/// if it is already a `.pub`, or deriving from an unencrypted private key).
+pub(crate) fn load_public_keys_from_paths(paths: &[String]) -> Vec<PublicKey> {
+    let mut out = Vec::new();
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let pub_candidate = if trimmed.ends_with(".pub") {
+            PathBuf::from(trimmed)
+        } else {
+            PathBuf::from(format!("{trimmed}.pub"))
+        };
+        if let Ok(contents) = std::fs::read_to_string(&pub_candidate) {
+            if let Ok(pk) = PublicKey::from_openssh(contents.trim()) {
+                out.push(pk);
+                continue;
+            }
+        }
+        if !trimmed.ends_with(".pub") {
+            if let Ok(sk) = load_secret_key(Path::new(trimmed), None) {
+                out.push(sk.public_key().clone());
+            }
+        }
+    }
+    out
+}
+
+/// Orders agent identities so keys matching configured `IdentityFile` public keys are tried FIRST.
+/// When `identities_only` is true and at least one preferred public key was loaded, restricts
+/// authentication strictly to matching agent keys (avoiding `MaxAuthTries` lockouts with 1Password).
+/// Removes the legacy 5-key cap (caps at 32 keys to prevent runaway loops).
+pub(crate) fn select_agent_identities(
+    identities: Vec<PublicKey>,
+    preferred_pubkeys: &[PublicKey],
+    identities_only: bool,
+) -> Vec<PublicKey> {
+    const MAX_AGENT_KEYS: usize = 32;
+    if preferred_pubkeys.is_empty() {
+        return identities.into_iter().take(MAX_AGENT_KEYS).collect();
+    }
+    let mut matched = Vec::new();
+    let mut rest = Vec::new();
+    for key in identities {
+        if preferred_pubkeys
+            .iter()
+            .any(|pref| pref.key_data() == key.key_data())
+        {
+            matched.push(key);
+        } else {
+            rest.push(key);
+        }
+    }
+    if identities_only {
+        matched
+    } else {
+        matched.extend(rest);
+        matched.truncate(MAX_AGENT_KEYS);
+        matched
+    }
+}
+
 async fn authenticate_via_os_agent(
     handle: &mut Handle<ClientHandler>,
     user: &str,
+    identity_agent: Option<&str>,
+    identity_files: &[String],
+    identities_only: bool,
 ) -> SshResult<bool> {
+    let target = resolve_identity_agent_target(identity_agent).map_err(SshError::Auth)?;
+
     #[cfg(windows)]
-    let mut agent = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent")
-        .await
-        .map_err(|e| {
-            SshError::Auth(format!(
-                "failed to connect to Windows OpenSSH Agent (\\\\.\\pipe\\openssh-ssh-agent): {e}"
-            ))
-        })?;
+    let mut agent = {
+        let pipe = target.unwrap_or_else(|| r"\\.\pipe\openssh-ssh-agent".to_string());
+        AgentClient::connect_named_pipe(&pipe).await.map_err(|e| {
+            SshError::Auth(format!("failed to connect to Windows SSH Agent ({pipe}): {e}"))
+        })?
+    };
 
     #[cfg(unix)]
-    let mut agent = AgentClient::connect_env()
-        .await
-        .map_err(|e| SshError::Auth(format!("failed to connect to SSH_AUTH_SOCK agent: {e}")))?;
+    let mut agent = match target {
+        Some(sock_path) => AgentClient::connect_uds(&sock_path).await.map_err(|e| {
+            SshError::Auth(format!(
+                "failed to connect to SSH Agent socket ({sock_path}): {e}"
+            ))
+        })?,
+        None => AgentClient::connect_env()
+            .await
+            .map_err(|e| SshError::Auth(format!("failed to connect to SSH_AUTH_SOCK agent: {e}")))?,
+    };
 
     let identities = agent
         .request_identities()
@@ -2090,7 +2365,17 @@ async fn authenticate_via_os_agent(
 
     if identities.is_empty() {
         return Err(SshError::Auth(
-            "SSH Agent has no loaded keys (run `ssh-add` first)".to_string(),
+            "SSH Agent has no loaded keys (run `ssh-add` or unlock 1Password SSH Agent first)"
+                .to_string(),
+        ));
+    }
+
+    let preferred_pubkeys = load_public_keys_from_paths(identity_files);
+    let ordered_keys = select_agent_identities(identities, &preferred_pubkeys, identities_only);
+    if ordered_keys.is_empty() {
+        return Err(SshError::Auth(
+            "IdentitiesOnly is enabled, but none of the configured IdentityFile keys were found in the SSH agent."
+                .to_string(),
         ));
     }
 
@@ -2100,7 +2385,7 @@ async fn authenticate_via_os_agent(
         .map_err(|e| SshError::Auth(e.to_string()))?
         .flatten();
 
-    for key in identities.into_iter().take(5) {
+    for key in ordered_keys {
         match handle
             .authenticate_publickey_with(user, key, rsa_hash, &mut agent)
             .await
@@ -2337,6 +2622,72 @@ mod tests {
             ),
             KnownHostStatus::Changed { .. }
         ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn known_hosts_supports_wildcards_and_agent_identity_selection_removes_5_key_cap() {
+        let key1 = PublicKey::from_openssh(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl k1@test",
+        )
+        .unwrap();
+        let key2 = PublicKey::from_openssh(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKKa k2@test",
+        )
+        .unwrap();
+        let fp1 = key1.fingerprint(HashAlg::Sha256).to_string();
+
+        // Wildcard known_hosts matching (`*.prod.internal` & `[*.prod.internal]:2222` & `!negated`)
+        let dir = std::env::temp_dir().join(format!("wizssh_kh_wild_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kh_path = dir.join("known_hosts");
+        std::fs::write(
+            &kh_path,
+            "*.prod.internal,!blocked.prod.internal ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n\
+             [*.staging.internal]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n",
+        )
+        .unwrap();
+
+        assert!(matches!(
+            check_openssh_known_hosts_file(&kh_path, "web01.prod.internal", 22, &key1, &fp1),
+            Some(KnownHostStatus::Trusted)
+        ));
+        assert!(
+            check_openssh_known_hosts_file(&kh_path, "blocked.prod.internal", 22, &key1, &fp1)
+                .is_none()
+        );
+        assert!(matches!(
+            check_openssh_known_hosts_file(&kh_path, "api.staging.internal", 2222, &key1, &fp1),
+            Some(KnownHostStatus::Trusted)
+        ));
+
+        // Agent identity ordering: supports >5 keys, prioritizes matching IdentityFile key first,
+        // and enforces IdentitiesOnly=true strictly.
+        let mut agent_keys = vec![key2.clone(); 8];
+        agent_keys.push(key1.clone()); // 9th key (previously dropped by `.take(5)`)
+
+        let all_ordered = select_agent_identities(agent_keys.clone(), &[key1.clone()], false);
+        assert_eq!(all_ordered.len(), 9);
+        assert_eq!(all_ordered[0].key_data(), key1.key_data());
+
+        let only_matching = select_agent_identities(agent_keys, &[key1.clone()], true);
+        assert_eq!(only_matching.len(), 1);
+        assert_eq!(only_matching[0].key_data(), key1.key_data());
+
+        // IdentityAgent `none` must return Err; tilde path expands cleanly
+        assert!(resolve_identity_agent_target(Some("none")).is_err());
+        assert!(resolve_identity_agent_target(Some("~/custom/agent.sock"))
+            .unwrap()
+            .is_some_and(|p| p.ends_with("agent.sock")));
+
+        // Backward-compatible serde deserialization of legacy `AuthMethod` JSON payloads
+        let parsed_agent: AuthMethod = serde_json::from_str(r#"{"method":"ssh_agent"}"#).unwrap();
+        assert!(matches!(parsed_agent, AuthMethod::SshAgent { .. }));
+        let parsed_key: AuthMethod =
+            serde_json::from_str(r#"{"method":"key_file","path":"/tmp/id","passphrase":null}"#)
+                .unwrap();
+        assert!(matches!(parsed_key, AuthMethod::KeyFile { .. }));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

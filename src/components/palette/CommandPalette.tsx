@@ -170,6 +170,7 @@ export function CommandPalette() {
           port: host.port,
           user: host.user,
           identity_file: host.key_path,
+          identity_agent: host.identity_agent ?? null,
           proxy_jump: host.proxy_jump ?? null,
           inferred_env: host.environment,
           auth_kind: host.auth_kind,

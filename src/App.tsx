@@ -353,6 +353,7 @@ export function App() {
         inferred_env: ev.environment,
         auth_kind: ev.auth_kind,
         identity_file: ev.key_path,
+        identity_agent: ev.identity_agent ?? null,
         proxy_jump: ev.proxy_jump,
         has_saved_secret: ev.has_saved_secret,
         extra_read_paths: ev.extra_read_paths,
@@ -1198,6 +1199,7 @@ export function App() {
                       port: savedMatch?.port ?? activeSession.port,
                       user: savedMatch?.user ?? activeSession.user,
                       identity_file: savedMatch?.key_path ?? null,
+                      identity_agent: savedMatch?.identity_agent ?? null,
                       proxy_jump:
                         savedMatch?.proxy_jump ??
                         activeSession.proxy_jump ??
@@ -1469,6 +1471,7 @@ export function App() {
                           port: host.port,
                           user: host.user,
                           identity_file: host.key_path,
+                          identity_agent: host.identity_agent ?? null,
                           proxy_jump: host.proxy_jump ?? null,
                           inferred_env: host.environment,
                           auth_kind: host.auth_kind,
@@ -1524,6 +1527,7 @@ export function App() {
                             port: host.port,
                             user: host.user,
                             identity_file: host.key_path,
+                            identity_agent: host.identity_agent ?? null,
                             proxy_jump: host.proxy_jump ?? null,
                             inferred_env: host.environment,
                             auth_kind: host.auth_kind,

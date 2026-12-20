@@ -448,7 +448,11 @@ pub(crate) async fn handle_connect_saved_host(
     // Zero-Trust credential resolution: strictly internal in Rust (never via LLM args)
     let cred_key = format!("host:{}", profile.alias);
     let auth = match profile.auth_kind.as_str() {
-        "ssh_agent" => AuthMethod::SshAgent,
+        "ssh_agent" => AuthMethod::SshAgent {
+            identity_agent: profile.identity_agent.clone(),
+            identity_files: profile.key_path.clone().into_iter().collect(),
+            identities_only: false,
+        },
         "key_file" => {
             let Some(key_path) = profile
                 .key_path
@@ -476,6 +480,9 @@ pub(crate) async fn handle_connect_saved_host(
             AuthMethod::KeyFile {
                 path: key_path,
                 passphrase,
+                extra_paths: Vec::new(),
+                identity_agent: profile.identity_agent.clone(),
+                identities_only: false,
             }
         }
         "password" => {
