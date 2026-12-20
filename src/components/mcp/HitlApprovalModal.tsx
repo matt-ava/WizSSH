@@ -227,6 +227,21 @@ export function HitlApprovalModal() {
                   {request.payload.command}
                 </pre>
               )}
+              {request.payload.env && request.payload.env.length > 0 && (
+                <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-1.5">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-300 block">
+                    Injected Environment Variables ({request.payload.env.length})
+                  </span>
+                  <div className="space-y-1 font-mono text-[11px] text-amber-200 overflow-x-auto">
+                    {request.payload.env.map(([k, v]) => (
+                      <div key={k} className="whitespace-pre-wrap break-all">
+                        <span className="text-amber-400">export</span> {k}=
+                        {JSON.stringify(v)}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-2">

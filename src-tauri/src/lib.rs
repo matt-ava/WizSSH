@@ -43,7 +43,10 @@ use ipc::{
 };
 use mcp::{start_mcp_server, DesktopApprovalChannel, McpContext};
 use policy::LocalPolicyProvider;
-use security::{load_or_create_mcp_token, KnownHostsStore, OsKeyringProvider, SecretRedactor};
+use security::{
+    ensure_private_dir, load_or_create_mcp_token, KnownHostsStore, OsKeyringProvider,
+    SecretRedactor,
+};
 use snapshots::SnapshotStore;
 use ssh::manager::SessionManager;
 use storage::WorkspaceStorage;
@@ -64,6 +67,7 @@ pub fn run() {
         .init();
 
     let data_dir = app_data_dir();
+    let _ = ensure_private_dir(&data_dir);
     let policy_provider = Arc::new(
         LocalPolicyProvider::load_from_dir(Some(data_dir.join("policies")))
             .expect("failed to load policy presets"),

@@ -158,6 +158,58 @@ struct ClientHandler {
     observed_status: Arc<Mutex<Option<KnownHostStatus>>>,
 }
 
+/// Checks if `server_public_key` is explicitly marked `@revoked` in an OpenSSH `known_hosts` file
+/// (matching exact hostnames, `[host]:port`, comma-separated patterns, and wildcards like `*` or `*.corp`).
+pub(crate) fn is_key_revoked_in_openssh_known_hosts(
+    path: &std::path::Path,
+    host: &str,
+    port: u16,
+    server_public_key: &PublicKey,
+) -> bool {
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let host_lower = host.trim().to_ascii_lowercase();
+    let bracketed = format!("[{host_lower}]:{port}");
+
+    let matches_revoked_host = |hosts_field: &str| -> bool {
+        hosts_field.split(',').any(|entry| {
+            let e = entry.trim().to_ascii_lowercase();
+            if e.is_empty() || e.starts_with('!') {
+                return false;
+            }
+            if port == 22 {
+                e == host_lower
+                    || e == bracketed
+                    || crate::ssh::config::ssh_wildcard_match(&e, &host_lower)
+                    || crate::ssh::config::ssh_wildcard_match(&e, &bracketed)
+            } else {
+                e == bracketed || crate::ssh::config::ssh_wildcard_match(&e, &bracketed)
+            }
+        })
+    };
+
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if let Some(rest) = line.strip_prefix("@revoked") {
+            let mut parts = rest.split_whitespace();
+            let (Some(hosts_field), Some(key_type), Some(key_b64)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            if matches_revoked_host(hosts_field) {
+                if let Ok(revoked_key) = PublicKey::from_openssh(&format!("{key_type} {key_b64}")) {
+                    if revoked_key.key_data() == server_public_key.key_data() {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Checks a host key read-only against an OpenSSH `known_hosts` file (such as `~/.ssh/known_hosts`).
 /// Supports plain hostnames, `[host]:port`, comma-separated patterns, `@revoked` entries, and
 /// OpenSSH `|1|salt|hmac_sha1` hashed host entries (via `russh::keys::check_known_hosts_path`).
@@ -168,8 +220,15 @@ pub(crate) fn check_openssh_known_hosts_file(
     server_public_key: &PublicKey,
     actual_fingerprint: &str,
 ) -> Option<KnownHostStatus> {
+    if is_key_revoked_in_openssh_known_hosts(path, host, port, server_public_key) {
+        return Some(KnownHostStatus::Changed {
+            expected: "REVOKED in ~/.ssh/known_hosts".to_string(),
+            actual: actual_fingerprint.to_string(),
+        });
+    }
+
     let contents = std::fs::read_to_string(path).ok()?;
-    let host_lower = host.to_ascii_lowercase();
+    let host_lower = host.trim().to_ascii_lowercase();
     let bracketed = format!("[{host_lower}]:{port}");
 
     let matches_plain_host = |hosts_field: &str| -> bool {
@@ -182,29 +241,6 @@ pub(crate) fn check_openssh_known_hosts_file(
             }
         })
     };
-
-    // Pass 1: honor explicit `@revoked` entries first (never trust a revoked key).
-    for raw_line in contents.lines() {
-        let line = raw_line.trim();
-        if let Some(rest) = line.strip_prefix("@revoked") {
-            let mut parts = rest.split_whitespace();
-            let (Some(hosts_field), Some(key_type), Some(key_b64)) =
-                (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            if matches_plain_host(hosts_field) {
-                if let Ok(revoked_key) = PublicKey::from_openssh(&format!("{key_type} {key_b64}")) {
-                    if revoked_key.key_data() == server_public_key.key_data() {
-                        return Some(KnownHostStatus::Changed {
-                            expected: "REVOKED in ~/.ssh/known_hosts".to_string(),
-                            actual: actual_fingerprint.to_string(),
-                        });
-                    }
-                }
-            }
-        }
-    }
 
     // Pass 2: fast native check via `russh` (handles OpenSSH `|1|salt|hash` HMAC-SHA1 entries).
     // Strip comment from `server_public_key` so comment differences never trigger false KeyChanged.
@@ -262,14 +298,36 @@ pub(crate) fn check_openssh_known_hosts_file(
     None
 }
 
-fn check_user_openssh_known_hosts(
+/// Evaluates host-key trust combining WizSSH's TOFU store and OpenSSH `known_hosts`.
+/// Explicit `@revoked` entries in OpenSSH `known_hosts` ALWAYS override cached TOFU trust.
+pub(crate) fn evaluate_host_key_status(
+    known_hosts: &KnownHostsStore,
+    openssh_known_hosts_path: Option<&std::path::Path>,
     host: &str,
     port: u16,
     server_public_key: &PublicKey,
     actual_fingerprint: &str,
-) -> Option<KnownHostStatus> {
-    let path = dirs::home_dir()?.join(".ssh").join("known_hosts");
-    check_openssh_known_hosts_file(&path, host, port, server_public_key, actual_fingerprint)
+) -> KnownHostStatus {
+    if let Some(path) = openssh_known_hosts_path {
+        if is_key_revoked_in_openssh_known_hosts(path, host, port, server_public_key) {
+            return KnownHostStatus::Changed {
+                expected: "REVOKED in ~/.ssh/known_hosts".to_string(),
+                actual: actual_fingerprint.to_string(),
+            };
+        }
+    }
+
+    let status = known_hosts.check(host, port, actual_fingerprint);
+    if matches!(status, KnownHostStatus::Unknown { .. }) {
+        if let Some(path) = openssh_known_hosts_path {
+            if let Some(openssh_status) =
+                check_openssh_known_hosts_file(path, host, port, server_public_key, actual_fingerprint)
+            {
+                return openssh_status;
+            }
+        }
+    }
+    status
 }
 
 impl Handler for ClientHandler {
@@ -280,17 +338,15 @@ impl Handler for ClientHandler {
         server_public_key: &PublicKey,
     ) -> Result<bool, Self::Error> {
         let fingerprint = server_public_key.fingerprint(HashAlg::Sha256).to_string();
-        let mut status = self.known_hosts.check(&self.host, self.port, &fingerprint);
-        if matches!(status, KnownHostStatus::Unknown { .. }) {
-            if let Some(openssh_status) = check_user_openssh_known_hosts(
-                &self.host,
-                self.port,
-                server_public_key,
-                &fingerprint,
-            ) {
-                status = openssh_status;
-            }
-        }
+        let openssh_path = dirs::home_dir().map(|h| h.join(".ssh").join("known_hosts"));
+        let status = evaluate_host_key_status(
+            &self.known_hosts,
+            openssh_path.as_deref(),
+            &self.host,
+            self.port,
+            server_public_key,
+            &fingerprint,
+        );
 
         let allow = match &status {
             KnownHostStatus::Trusted => true,
@@ -2247,6 +2303,40 @@ mod tests {
             check_openssh_known_hosts_file(&kh_path, "unknown.example.com", 22, &key1, &fp1)
                 .is_none()
         );
+
+        // Regression: `@revoked` (exact or wildcard `*`) MUST override an already-trusted WizSSH TOFU entry!
+        let tofu_store = KnownHostsStore::load(dir.join("tofu.json"));
+        tofu_store.trust("revoked.example.com", 22, &fp1).unwrap();
+        assert!(matches!(
+            evaluate_host_key_status(
+                &tofu_store,
+                Some(&kh_path),
+                "revoked.example.com",
+                22,
+                &key1,
+                &fp1
+            ),
+            KnownHostStatus::Changed { .. }
+        ));
+
+        let wild_kh = dir.join("known_hosts_wild");
+        std::fs::write(
+            &wild_kh,
+            "@revoked * ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n",
+        )
+        .unwrap();
+        tofu_store.trust("any.host.internal", 2222, &fp1).unwrap();
+        assert!(matches!(
+            evaluate_host_key_status(
+                &tofu_store,
+                Some(&wild_kh),
+                "any.host.internal",
+                2222,
+                &key1,
+                &fp1
+            ),
+            KnownHostStatus::Changed { .. }
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

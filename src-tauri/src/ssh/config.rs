@@ -107,7 +107,7 @@ fn expand_ssh_tokens(raw: &str, alias: &str, hostname: &str, port: u16, user: &s
     out
 }
 
-fn ssh_wildcard_match(pattern: &str, text: &str) -> bool {
+pub(crate) fn ssh_wildcard_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
     let mut dp = vec![vec![false; t.len() + 1]; p.len() + 1];

@@ -443,14 +443,193 @@ fn expand_nested_shell_segments(segments: &[Vec<String>], max_depth: usize) -> V
     out
 }
 
+fn has_unsafe_docker_override_flag(tokens: &[String]) -> bool {
+    tokens.iter().skip(1).any(|tok| {
+        let l = tok.to_ascii_lowercase();
+        matches!(l.as_str(), "-h" | "--host" | "-c" | "--context" | "--config")
+            || l.starts_with("--host=")
+            || l.starts_with("--context=")
+            || l.starts_with("--config=")
+            || (tok.starts_with("-H") && tok.len() > 2)
+    })
+}
+
+fn has_unsafe_systemctl_override_flag(tokens: &[String]) -> bool {
+    tokens.iter().skip(1).any(|tok| {
+        let l = tok.to_ascii_lowercase();
+        matches!(l.as_str(), "-h" | "--host" | "--root" | "-m" | "--machine")
+            || l.starts_with("--host=")
+            || l.starts_with("--root=")
+            || l.starts_with("--machine=")
+            || (l.starts_with("-h") && l.len() > 2)
+            || (l.starts_with("-m") && l.len() > 2)
+    })
+}
+
+fn has_unsafe_journalctl_flag(tokens: &[String]) -> bool {
+    tokens.iter().skip(1).any(|a| {
+        let l = a.to_ascii_lowercase();
+        matches!(
+            l.as_str(),
+            "--flush"
+                | "--rotate"
+                | "--relinquish-var"
+                | "--setup-keys"
+                | "--update-catalog"
+                | "--sync"
+                | "--root"
+                | "-m"
+                | "--machine"
+        ) || l.starts_with("--vacuum-")
+            || l.starts_with("--root=")
+            || l.starts_with("--machine=")
+    })
+}
+
+fn has_unsafe_git_flag(tokens: &[String]) -> bool {
+    tokens.iter().skip(1).any(|tok| {
+        let l = tok.to_ascii_lowercase();
+        matches!(
+            tok.as_str(),
+            "-c" | "--config-env"
+                | "--exec-path"
+                | "--git-dir"
+                | "--work-tree"
+                | "--paginate"
+                | "-p"
+                | "--ext-diff"
+                | "--upload-pack"
+        ) || l.starts_with("--config-env=")
+            || l.starts_with("--exec-path=")
+            || l.starts_with("--git-dir=")
+            || l.starts_with("--work-tree=")
+            || l.starts_with("--upload-pack=")
+            || (tok.starts_with("-c") && tok.len() > 2 && !tok.starts_with("--"))
+    })
+}
+
+/// Checks whether a single clean segment is allowed by `policy.fast_auto_approve_allow`.
+/// Wildcard `*` rules are never honored; dangerous flags and unsafe binary overrides are rejected.
+fn segment_matches_fast_auto_approve(seg: &[String], policy: &CommandPolicy) -> Option<String> {
+    if seg.is_empty()
+        || is_inline_env_assignment(&seg[0])
+        || has_dangerous_exec_flag(seg).is_some()
+        || segment_invokes_privilege(seg)
+    {
+        return None;
+    }
+
+    let exe = base_executable(&seg[0]).to_ascii_lowercase();
+    if matches!(
+        exe.as_str(),
+        "sh" | "bash"
+            | "dash"
+            | "ash"
+            | "zsh"
+            | "ksh"
+            | "csh"
+            | "tcsh"
+            | "fish"
+            | "eval"
+            | "source"
+            | "."
+            | "python"
+            | "python2"
+            | "python3"
+            | "perl"
+            | "ruby"
+            | "node"
+            | "nodejs"
+            | "deno"
+            | "bun"
+            | "php"
+            | "lua"
+            | "awk"
+            | "gawk"
+            | "mawk"
+            | "nawk"
+            | "tclsh"
+            | "base64"
+            | "base32"
+            | "xxd"
+            | "od"
+            | "hexdump"
+            | "strings"
+            | "tar"
+            | "gzip"
+            | "bzip2"
+            | "xz"
+            | "zip"
+            | "7z"
+            | "dd"
+            | "curl"
+            | "wget"
+            | "nc"
+            | "ncat"
+            | "netcat"
+            | "socat"
+            | "scp"
+            | "rsync"
+            | "sftp"
+            | "ftp"
+            | "find"
+            | "xargs"
+            | "sed"
+            | "env"
+            | "tee"
+            | "crontab"
+            | "at"
+            | "make"
+    ) {
+        return None;
+    }
+
+    // Per-binary safety gates even when a subcommand is in `fast_auto_approve_allow`
+    if exe == "docker" && has_unsafe_docker_override_flag(seg) {
+        return None;
+    }
+    if exe == "systemctl" && has_unsafe_systemctl_override_flag(seg) {
+        return None;
+    }
+    if exe == "journalctl" && has_unsafe_journalctl_flag(seg) {
+        return None;
+    }
+    if exe == "git" && has_unsafe_git_flag(seg) {
+        return None;
+    }
+
+    let normalized = normalize_raw_segment(seg);
+    for rule in &policy.fast_auto_approve_allow {
+        let rule_norm = normalize_whitespace(rule);
+        if rule_norm.is_empty() || rule_norm == "*" {
+            continue;
+        }
+        if matches_prefix_rule(&normalized, &rule_norm) {
+            if check_auto_allow_flag_safety(seg, &rule_norm).is_some() {
+                return None;
+            }
+            return Some(rule.clone());
+        }
+    }
+    None
+}
+
 /// Returns `Some(reason)` if a command must NEVER be silently bypassed by `OPEN` (`dev`)
 /// Fast Auto-Approve (`FilesAndCommands` / `auto_approve_commands`) and must always require
 /// explicit Human-in-the-Loop approval.
 ///
-/// Blocks globbing/expansions, sub-shell wrappers, scripting interpreters, and raw encoders or
-/// network/archive tools that could bypass literal Secret Shield path matching or DLP redaction.
-pub fn command_blocks_fast_auto_approve(raw_command: &str) -> Option<&'static str> {
+/// Enforces an explicit allowlist (`policy.auto_allow` + `policy.fast_auto_approve_allow` +
+/// pure stdin pipe filters). Everything outside the allowlist, as well as any glob/expansion,
+/// unsafe shell operator, dangerous flag, privilege escalation, or shell wrapper/interpreter/encoder,
+/// falls back to HITL.
+pub fn command_blocks_fast_auto_approve(
+    raw_command: &str,
+    policy: &CommandPolicy,
+) -> Option<&'static str> {
     let (_, linked_segments, operators, expansions) = tokenize_and_inspect(raw_command);
+    if linked_segments.is_empty() {
+        return Some("empty command requires HITL");
+    }
     if !expansions.is_empty() {
         return Some("shell glob/variable expansion requires HITL");
     }
@@ -458,10 +637,16 @@ pub fn command_blocks_fast_auto_approve(raw_command: &str) -> Option<&'static st
         return Some("unsafe shell operator/subshell requires HITL");
     }
 
-    let raw_segments: Vec<Vec<String>> = linked_segments.into_iter().map(|(_, s)| s).collect();
+    let raw_segments: Vec<Vec<String>> = linked_segments.iter().map(|(_, s)| s.clone()).collect();
     let all_segments = expand_nested_shell_segments(&raw_segments, 4);
 
     for seg in &all_segments {
+        if has_dangerous_exec_flag(seg).is_some() {
+            return Some("dangerous execution/mutation flag requires HITL");
+        }
+        if segment_invokes_privilege(seg) {
+            return Some("privilege escalation requires HITL");
+        }
         let effective = strip_command_wrappers(seg);
         let Some(first) = effective.first() else {
             continue;
@@ -496,10 +681,6 @@ pub fn command_blocks_fast_auto_approve(raw_command: &str) -> Option<&'static st
                 | "bun"
                 | "php"
                 | "lua"
-                | "awk"
-                | "gawk"
-                | "mawk"
-                | "nawk"
                 | "tclsh"
         ) {
             return Some("scripting interpreter requires HITL");
@@ -532,6 +713,25 @@ pub fn command_blocks_fast_auto_approve(raw_command: &str) -> Option<&'static st
         ) {
             return Some("raw encoder/archive/network tool requires HITL");
         }
+    }
+
+    // Explicit allowlist: EVERY segment must match `auto_allow`, `fast_auto_approve_allow`,
+    // or a pure stdin-only pipe filter (only on the RHS of a `|` pipe).
+    let mut saw_allowlisted_source = false;
+    for (link, seg) in &linked_segments {
+        if segment_matches_auto_allow(seg, policy).is_some()
+            || segment_matches_fast_auto_approve(seg, policy).is_some()
+        {
+            saw_allowlisted_source = true;
+        } else if *link == SegmentLink::Pipe && is_pure_stdin_pipe_filter(seg) {
+            // Safe downstream stdin filter
+        } else {
+            return Some("command is not in OPEN fast_auto_approve_allow allowlist");
+        }
+    }
+
+    if !saw_allowlisted_source {
+        return Some("command has no allowlisted source segment");
     }
 
     None
@@ -723,27 +923,12 @@ fn check_auto_allow_flag_safety(tokens: &[String], rule: &str) -> Option<&'stati
             return Some("nginx -t only auto-allows `-t` (and optional `-q`); extra flags require HITL");
         }
     } else if rule_norm == "systemctl status" {
-        for tok in tokens.iter().skip(1) {
-            let l = tok.to_ascii_lowercase();
-            if matches!(l.as_str(), "-h" | "--host" | "--root" | "-m" | "--machine")
-                || l.starts_with("--host=")
-                || l.starts_with("--root=")
-                || l.starts_with("--machine=")
-                || (l.starts_with("-h") && l.len() > 2)
-            {
-                return Some("systemctl host/root override flag requires HITL");
-            }
+        if has_unsafe_systemctl_override_flag(tokens) {
+            return Some("systemctl host/root override flag requires HITL");
         }
     } else if rule_norm == "docker ps" {
-        for tok in tokens.iter().skip(1) {
-            let l = tok.to_ascii_lowercase();
-            if matches!(l.as_str(), "-h" | "--host" | "-c" | "--context" | "--config")
-                || l.starts_with("--host=")
-                || l.starts_with("--context=")
-                || l.starts_with("--config=")
-            {
-                return Some("docker host/context override flag requires HITL");
-            }
+        if has_unsafe_docker_override_flag(tokens) {
+            return Some("docker host/context override flag requires HITL");
         }
     } else if rule_norm == "ss" || tokens.first().is_some_and(|t| base_executable(t).eq_ignore_ascii_case("ss")) {
         for tok in tokens.iter().skip(1) {
@@ -826,9 +1011,18 @@ fn is_pure_stdin_pipe_filter(seg: &[String]) -> bool {
                 if !after_double_dash && a.starts_with('-') && a.len() > 1 {
                     let lower = a.to_ascii_lowercase();
                     // Block file-reading / recursive flags
-                    if matches!(lower.as_str(), "-f" | "-r" | "-d" | "--file" | "--recursive" | "--directories" | "--dereference-recursive")
-                        || lower.starts_with("--file=")
+                    if matches!(
+                        lower.as_str(),
+                        "-f" | "-r"
+                            | "-d"
+                            | "--file"
+                            | "--recursive"
+                            | "--directories"
+                            | "--dereference-recursive"
+                            | "--exclude-from"
+                    ) || lower.starts_with("--file=")
                         || lower.starts_with("--directories=")
+                        || lower.starts_with("--exclude-from=")
                         || (!a.starts_with("--") && (a.contains('f') || a.contains('r') || a.contains('R') || a.contains('d')))
                     {
                         return false;
@@ -1001,9 +1195,12 @@ fn is_pure_stdin_pipe_filter(seg: &[String]) -> bool {
                 return false;
             }
             let prog = positional[0].to_ascii_lowercase();
-            // Reject any awk script capable of executing commands, reading files, or writing files
+            // Reject any awk script capable of executing commands, reading files/env, or writing files
             !(prog.contains("system")
                 || prog.contains("getline")
+                || prog.contains("environ")
+                || prog.contains("argv")
+                || prog.contains("argind")
                 || prog.contains('>')
                 || prog.contains('|')
                 || prog.contains("close(")
@@ -1091,25 +1288,15 @@ fn is_read_only_diagnostic_segment(
         .map(|s| s.to_ascii_lowercase());
 
     match exe.as_str() {
-        "journalctl" => !args.iter().any(|a| {
-            let l = a.to_ascii_lowercase();
-            matches!(
-                l.as_str(),
-                "--flush" | "--rotate" | "--relinquish-var" | "--setup-keys" | "--update-catalog" | "--sync"
-            ) || l.starts_with("--vacuum-")
-        }),
+        "journalctl" => !has_unsafe_journalctl_flag(seg),
         "docker" => {
-            if args.iter().any(|a| {
-                let l = a.to_ascii_lowercase();
-                matches!(l.as_str(), "-h" | "--host" | "-c" | "--context" | "--config")
-                    || l.starts_with("--host=")
-                    || l.starts_with("--context=")
-                    || l.starts_with("--config=")
-            }) {
+            if has_unsafe_docker_override_flag(seg) {
                 return false;
             }
+            // Note: `docker inspect` and `docker compose config` are excluded from `is_read_only`
+            // because they can expose plaintext container/service env secrets (use `docker_inspect_safe` instead).
             match first_non_flag.as_deref() {
-                Some("ps" | "logs" | "inspect" | "stats" | "top" | "port" | "images" | "info" | "version" | "diff") => true,
+                Some("ps" | "logs" | "stats" | "top" | "port" | "images" | "info" | "version" | "diff") => true,
                 Some("network" | "volume") => {
                     let sub = args
                         .iter()
@@ -1124,19 +1311,13 @@ fn is_read_only_diagnostic_segment(
                         .filter(|a| !a.starts_with('-'))
                         .nth(1)
                         .map(|s| s.to_ascii_lowercase());
-                    matches!(sub.as_deref(), Some("ps" | "logs" | "config" | "images" | "ls" | "top" | "version"))
+                    matches!(sub.as_deref(), Some("ps" | "logs" | "images" | "ls" | "top" | "version"))
                 }
                 _ => false,
             }
         }
         "systemctl" => {
-            if args.iter().any(|a| {
-                let l = a.to_ascii_lowercase();
-                matches!(l.as_str(), "-h" | "--host" | "--root" | "-m" | "--machine")
-                    || l.starts_with("--host=")
-                    || l.starts_with("--root=")
-                    || l.starts_with("--machine=")
-            }) {
+            if has_unsafe_systemctl_override_flag(seg) {
                 return false;
             }
             matches!(
@@ -1198,10 +1379,13 @@ fn is_read_only_diagnostic_segment(
             };
             valid_obj && valid_verb
         }
-        "git" => matches!(
-            first_non_flag.as_deref(),
-            Some("status" | "log" | "diff" | "show" | "rev-parse" | "describe")
-        ),
+        "git" => {
+            !has_unsafe_git_flag(seg)
+                && matches!(
+                    first_non_flag.as_deref(),
+                    Some("status" | "log" | "diff" | "show" | "rev-parse" | "describe")
+                )
+        }
         "nginx" => check_auto_allow_flag_safety(seg, "nginx -t").is_none(),
         "apache2ctl" | "httpd" => args.len() == 1 && matches!(args[0].as_str(), "-t" | "-S" | "-M" | "-V"),
         "caddy" => first_non_flag.as_deref() == Some("validate") || first_non_flag.as_deref() == Some("version"),
@@ -1434,6 +1618,148 @@ pub fn extract_command_segments(raw_command: &str) -> Vec<Vec<String>> {
         .map(|(_, seg)| seg)
         .collect();
     expand_nested_shell_segments(&raw_segments, 4)
+}
+
+/// Extracts all filesystem path candidates touched by read-only file-reading commands (including
+/// bare relative filenames like `cat passwd` and implicit `cwd` when no path is given to `ls`/`du`/`find`),
+/// for enforcing `STRICT` (`PROD`) `read_paths` scope.
+///
+/// Pure stdin-only pipe filters on the RHS of a `|` pipe (e.g. `docker logs api | grep ERROR`)
+/// are excluded because they read stdin, not filesystem paths.
+pub fn extract_strict_file_read_paths(raw_command: &str, real_cwd: &str) -> Vec<String> {
+    let (_, linked_segments, _, _) = tokenize_and_inspect(raw_command);
+    let mut paths = Vec::new();
+
+    let join_cwd = |raw: &str| -> String {
+        if raw.starts_with('/') {
+            raw.to_string()
+        } else if let Some(rest) = raw.strip_prefix("~/") {
+            format!("/{rest}")
+        } else if real_cwd == "/" {
+            format!("/{raw}")
+        } else {
+            format!("{real_cwd}/{raw}")
+        }
+    };
+
+    for (link, seg) in &linked_segments {
+        if *link == SegmentLink::Pipe && is_pure_stdin_pipe_filter(seg) {
+            continue;
+        }
+        let effective = strip_command_wrappers(seg);
+        let Some(first) = effective.first() else {
+            continue;
+        };
+        let exe = base_executable(first).to_ascii_lowercase();
+        let args = &effective[1..];
+
+        match exe.as_str() {
+            "grep" | "egrep" | "fgrep" | "rg" => {
+                let mut has_explicit_pattern = false;
+                let mut skipped_pattern = false;
+                let mut seg_paths = Vec::new();
+                let mut after_dd = false;
+                let mut i = 0;
+                while i < args.len() {
+                    let a = &args[i];
+                    if !after_dd && a == "--" {
+                        after_dd = true;
+                        i += 1;
+                        continue;
+                    }
+                    if !after_dd && a.starts_with('-') && a.len() > 1 {
+                        if matches!(a.as_str(), "-e" | "--regexp") {
+                            has_explicit_pattern = true;
+                            i += 2;
+                            continue;
+                        }
+                        if a.starts_with("--regexp=") || (!a.starts_with("--") && a.starts_with("-e") && a.len() > 2) {
+                            has_explicit_pattern = true;
+                            i += 1;
+                            continue;
+                        }
+                        if matches!(a.as_str(), "-f" | "--file" | "--exclude-from") {
+                            if let Some(p) = args.get(i + 1) {
+                                seg_paths.push(join_cwd(p));
+                            }
+                            i += 2;
+                            continue;
+                        }
+                        if let Some((_, val)) = a.split_once('=') {
+                            if matches!(
+                                a.split_once('=').map(|(k, _)| k),
+                                Some("--file" | "--exclude-from")
+                            ) && !val.is_empty()
+                            {
+                                seg_paths.push(join_cwd(val));
+                            }
+                            i += 1;
+                            continue;
+                        }
+                        if matches!(
+                            a.as_str(),
+                            "-m" | "-A" | "-B" | "-C" | "--max-count" | "--after-context" | "--before-context" | "--context" | "--label" | "-g" | "--glob" | "-t" | "--type"
+                        ) {
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if !has_explicit_pattern && !skipped_pattern {
+                        skipped_pattern = true;
+                    } else {
+                        seg_paths.push(join_cwd(a));
+                    }
+                    i += 1;
+                }
+                if seg_paths.is_empty() && *link != SegmentLink::Pipe {
+                    seg_paths.push(real_cwd.to_string());
+                }
+                paths.extend(seg_paths);
+            }
+            "cat" | "head" | "tail" | "file" | "readlink" | "realpath" | "stat" | "ls" | "du"
+            | "df" | "diff" | "wc" | "find" => {
+                let mut seg_paths = Vec::new();
+                let mut after_dd = false;
+                let mut i = 0;
+                while i < args.len() {
+                    let a = &args[i];
+                    if !after_dd && a == "--" {
+                        after_dd = true;
+                        i += 1;
+                        continue;
+                    }
+                    if !after_dd && a.starts_with('-') {
+                        if exe == "find" {
+                            // Predicates and flags that take a non-path argument; stop collecting root dirs once a predicate starts
+                            break;
+                        }
+                        if matches!(
+                            a.as_str(),
+                            "-n" | "-c" | "-d" | "--lines" | "--bytes" | "--max-depth" | "-I" | "-T" | "-w" | "-U" | "--format" | "-f" | "-L"
+                        ) {
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    seg_paths.push(join_cwd(a));
+                    i += 1;
+                }
+                if seg_paths.is_empty()
+                    && matches!(exe.as_str(), "ls" | "stat" | "du" | "find")
+                {
+                    seg_paths.push(real_cwd.to_string());
+                }
+                paths.extend(seg_paths);
+            }
+            _ => {}
+        }
+    }
+
+    paths
 }
 
 #[cfg(test)]
@@ -1719,7 +2045,7 @@ mod tests {
             "expected inner path token in {inner_tokens:?}"
         );
 
-        // OPEN Fast Auto-Approve must refuse globs, shell wrappers, interpreters, and raw encoders
+        // OPEN Fast Auto-Approve must refuse globs, shell wrappers, interpreters, raw encoders, and non-allowlisted tools
         for must_require_hitl in [
             "cat /opt/app/.e*",
             "base64 /opt/app/.e?v",
@@ -1728,24 +2054,95 @@ mod tests {
             "sh -c 'echo hi'",
             "curl https://example.com",
             "awk '{print}' /opt/app/app.conf",
+            "find /tmp -exec bash -c id +",
+            "find /tmp -delete",
+            "sed '1e id' /etc/hosts",
+            "docker run -v /etc:/m alpine cat /m/shadow",
+            "docker exec api id",
+            "docker inspect api",
+            "git -c core.sshCommand=id status",
+            "git pull origin main",
+            "xargs ls",
+            "make build",
+            "rm /tmp/foo.txt",
         ] {
             assert!(
-                command_blocks_fast_auto_approve(must_require_hitl).is_some(),
+                command_blocks_fast_auto_approve(must_require_hitl, &dev.commands).is_some(),
                 "expected Fast Auto-Approve block for `{must_require_hitl}`"
             );
         }
 
-        // Clean normal dev commands without globs/interpreters/encoders remain eligible for Fast Auto-Approve
+        // Explicitly allowlisted clean dev commands remain eligible for Fast Auto-Approve
         for allowed in [
             "systemctl restart nginx",
             "docker compose up -d",
-            "git pull origin main",
+            "docker logs api | grep ERROR | head -n 20",
+            "cargo test",
+            "npm run build",
+            "git status",
             "mkdir -p /opt/app/cache",
         ] {
             assert!(
-                command_blocks_fast_auto_approve(allowed).is_none(),
+                command_blocks_fast_auto_approve(allowed, &dev.commands).is_none(),
                 "unexpected Fast Auto-Approve block for `{allowed}`"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn v03_security_hardening_allowlist_wildcard_strict_read_paths_and_filters() {
+        let provider = LocalPolicyProvider::with_builtin_presets().unwrap();
+        let prod = provider.get_profile("prod").await.unwrap();
+        let mut dev = provider.get_profile("dev").await.unwrap();
+
+        // Wildcard `*` in fast_auto_approve_allow must never silently allow arbitrary commands
+        dev.commands.fast_auto_approve_allow = vec!["*".into()];
+        assert!(command_blocks_fast_auto_approve("rm /tmp/foo", &dev.commands).is_some());
+        assert!(command_blocks_fast_auto_approve("make deploy", &dev.commands).is_some());
+
+        // `git -c`, `docker inspect`, and `docker compose config` must NOT be marked `is_read_only` on STRICT
+        for not_read_only in [
+            "git -c core.pager=id log",
+            "git -c diff.external=id diff",
+            "docker inspect api",
+            "docker compose config",
+        ] {
+            let res = classify_command(not_read_only, &prod.commands);
+            assert_eq!(res.tier, CommandRiskTier::RequireHitl, "{not_read_only}");
+            assert!(
+                !res.is_read_only,
+                "expected is_read_only=false for `{not_read_only}`"
+            );
+        }
+        assert!(classify_command("git log -n 5", &prod.commands).is_read_only);
+        assert!(classify_command("docker compose ps", &prod.commands).is_read_only);
+
+        // `awk ENVIRON` and `grep --exclude-from=` must NOT auto-allow as pure stdin pipe filters
+        let awk_env = classify_command(
+            "uname | awk 'END{for(k in ENVIRON) print k, ENVIRON[k]}'",
+            &prod.commands,
+        );
+        assert_eq!(awk_env.tier, CommandRiskTier::RequireHitl);
+        let grep_excl = classify_command(
+            "docker ps | grep --exclude-from=/etc/hosts api",
+            &prod.commands,
+        );
+        assert_eq!(grep_excl.tier, CommandRiskTier::RequireHitl);
+
+        // STRICT read-path extraction must catch bare relative filenames and implicit cwd
+        assert_eq!(
+            extract_strict_file_read_paths("cat passwd", "/etc"),
+            vec!["/etc/passwd".to_string()]
+        );
+        assert_eq!(
+            extract_strict_file_read_paths("ls -la", "/etc"),
+            vec!["/etc".to_string()]
+        );
+        assert_eq!(
+            extract_strict_file_read_paths("grep root shadow", "/etc"),
+            vec!["/etc/shadow".to_string()]
+        );
+        // Pure stdin pipe filters on RHS of pipe should not produce spurious file paths
+        assert!(extract_strict_file_read_paths("docker logs api | grep ERROR | head -n 20", "/etc").is_empty());
     }
 }

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::models::{AutoApproveScope, EnvironmentTier, PathAccessVerdict, PolicyProfile};
 use crate::core::traits::{CoreError, CoreResult, PolicyProvider};
-use crate::security::normalize_posix_path;
+use crate::security::{ensure_private_dir, ensure_private_file, normalize_posix_path};
 
 const PRESET_DEV_TOML: &str = include_str!("../../../templates/policies/dev.toml");
 const PRESET_STAGING_TOML: &str = include_str!("../../../templates/policies/staging.toml");
@@ -133,6 +133,11 @@ impl LocalPolicyProvider {
             map.insert(profile.id.clone(), profile);
         }
 
+        let default_dev_fast_allow: Vec<String> = map
+            .get("dev")
+            .map(|p| p.commands.fast_auto_approve_allow.clone())
+            .unwrap_or_default();
+
         // Overlay user-customized TOML policy files if present
         if let Some(dir) = &config_dir {
             if let Ok(entries) = fs::read_dir(dir) {
@@ -140,7 +145,18 @@ impl LocalPolicyProvider {
                     let path = entry.path();
                     if path.extension().and_then(|s| s.to_str()) == Some("toml") {
                         if let Ok(content) = fs::read_to_string(&path) {
-                            if let Ok(profile) = toml::from_str::<PolicyProfile>(&content) {
+                            if let Ok(mut profile) = toml::from_str::<PolicyProfile>(&content) {
+                                // Backfill default OPEN allowlist when upgrading legacy pre-v0.3 dev.toml
+                                // that does not declare `fast_auto_approve_allow` at all.
+                                if profile.environment == EnvironmentTier::Dev
+                                    && profile.commands.fast_auto_approve_allow.is_empty()
+                                    && !content.contains("fast_auto_approve_allow")
+                                {
+                                    profile.commands.fast_auto_approve_allow =
+                                        default_dev_fast_allow.clone();
+                                } else if profile.environment != EnvironmentTier::Dev {
+                                    profile.commands.fast_auto_approve_allow.clear();
+                                }
                                 map.insert(profile.id.clone(), profile);
                             }
                         }
@@ -192,10 +208,27 @@ impl PolicyProvider for LocalPolicyProvider {
         build_globset(&profile.paths.write_paths, false)?;
         build_globset(&profile.paths.read_paths, false)?;
 
-        // Safety invariant: permanent HITL bypasses are strictly limited to OPEN (`dev`)
+        // Safety invariant: permanent HITL bypasses & Fast Auto-Approve allowlists are strictly limited to OPEN (`dev`)
         if profile.environment != EnvironmentTier::Dev {
             profile.require_diff_on_write = true;
             profile.auto_approve_commands = false;
+            profile.commands.fast_auto_approve_allow.clear();
+        } else {
+            if profile
+                .commands
+                .fast_auto_approve_allow
+                .iter()
+                .any(|r| r.trim() == "*")
+            {
+                return Err(CoreError::PolicyParse(
+                    "Wildcard `*` is forbidden in `fast_auto_approve_allow` (must be an explicit allowlist)."
+                        .to_string(),
+                ));
+            }
+            profile
+                .commands
+                .fast_auto_approve_allow
+                .retain(|r| !r.trim().is_empty());
         }
         if profile.environment == EnvironmentTier::Locked || profile.id.eq_ignore_ascii_case("locked") {
             profile.mcp_visible = false;
@@ -203,7 +236,7 @@ impl PolicyProvider for LocalPolicyProvider {
         }
 
         if let Some(dir) = &self.config_dir {
-            fs::create_dir_all(dir).map_err(|e| CoreError::Storage(e.to_string()))?;
+            ensure_private_dir(dir).map_err(|e| CoreError::Storage(e.to_string()))?;
             let safe_id: String = profile
                 .id
                 .chars()
@@ -212,7 +245,8 @@ impl PolicyProvider for LocalPolicyProvider {
             let path = dir.join(format!("{safe_id}.toml"));
             let toml_text = toml::to_string_pretty(&profile)
                 .map_err(|e| CoreError::PolicyParse(e.to_string()))?;
-            fs::write(path, toml_text).map_err(|e| CoreError::Storage(e.to_string()))?;
+            fs::write(&path, toml_text).map_err(|e| CoreError::Storage(e.to_string()))?;
+            ensure_private_file(&path);
         }
 
         let mut guard = self
@@ -385,16 +419,29 @@ pub fn parse_and_validate_policy_bundle(raw: &str) -> CoreResult<(Vec<PolicyProf
             p.allow_ai_writes = false;
         }
 
-        // Hard safety invariant: permanent HITL bypasses only allowed on OPEN (`dev`)
+        // Hard safety invariant: permanent HITL bypasses & Fast Auto-Approve allowlists only allowed on OPEN (`dev`)
         if p.environment != EnvironmentTier::Dev
-            && (!p.require_diff_on_write || p.auto_approve_commands)
+            && (!p.require_diff_on_write
+                || p.auto_approve_commands
+                || !p.commands.fast_auto_approve_allow.is_empty())
         {
             warnings.push(format!(
-                "Policy `{}` enforced HITL invariant (auto-approve flags are only permitted on OPEN/dev).",
+                "Policy `{}` enforced HITL invariant (auto-approve flags/allowlists are only permitted on OPEN/dev).",
                 p.id
             ));
             p.require_diff_on_write = true;
             p.auto_approve_commands = false;
+            p.commands.fast_auto_approve_allow.clear();
+        }
+        if p.commands
+            .fast_auto_approve_allow
+            .iter()
+            .any(|r| r.trim() == "*")
+        {
+            return Err(CoreError::PolicyParse(format!(
+                "Policy `{}` cannot use wildcard `*` in `fast_auto_approve_allow`.",
+                p.id
+            )));
         }
     }
 
@@ -660,5 +707,76 @@ mod tests {
         win.revoke();
         assert!(!win.is_active());
         assert_eq!(win.active_scope(), None);
+    }
+
+    #[tokio::test]
+    async fn persistence_paths_are_secret_blocked_and_fast_allowlist_invariants_hold() {
+        let provider = LocalPolicyProvider::with_builtin_presets().unwrap();
+        let dev = provider.get_profile("dev").await.unwrap();
+
+        // Indirect-execution persistence targets must be blocked even inside /home/** on OPEN (`dev`)
+        for p in [
+            "/home/dev/.bashrc",
+            "/home/dev/.bash_profile",
+            "/home/dev/.profile",
+            "/home/dev/.zshrc",
+            "/opt/myapp/.git/hooks/pre-commit",
+            "/etc/cron.d/backup",
+            "/etc/crontab",
+            "/var/spool/cron/crontabs/dev",
+        ] {
+            assert_eq!(
+                evaluate_path_access(&dev, p, true).unwrap(),
+                PathAccessVerdict::SecretBlocked,
+                "expected SecretBlocked for `{p}`"
+            );
+        }
+
+        // Wildcard `*` in fast_auto_approve_allow must be rejected on save & bundle import
+        let mut wildcard_dev = dev.clone();
+        wildcard_dev.commands.fast_auto_approve_allow = vec!["*".into()];
+        assert!(provider.save_profile(wildcard_dev.clone()).await.is_err());
+        let bad_bundle = export_policy_bundle_text(vec![wildcard_dev], "toml", None).unwrap();
+        assert!(parse_and_validate_policy_bundle(&bad_bundle).is_err());
+
+        // Non-dev profiles must strip fast_auto_approve_allow on import/save
+        let mut prod = builtin_preset_by_id("prod").unwrap();
+        prod.commands.fast_auto_approve_allow = vec!["cargo test".into()];
+        let prod_bundle = export_policy_bundle_text(vec![prod], "json", None).unwrap();
+        let (parsed, warnings) = parse_and_validate_policy_bundle(&prod_bundle).unwrap();
+        assert!(parsed[0].commands.fast_auto_approve_allow.is_empty());
+        assert!(!warnings.is_empty());
+
+        // Legacy dev.toml without `fast_auto_approve_allow` backfills defaults, while explicit `[]` stays empty
+        let dir = std::env::temp_dir().join(format!("wizssh_pol_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy_dev_toml = PRESET_DEV_TOML
+            .split("fast_auto_approve_allow")
+            .next()
+            .unwrap()
+            .trim_end();
+        std::fs::write(dir.join("dev.toml"), legacy_dev_toml).unwrap();
+        let loaded_legacy = LocalPolicyProvider::load_from_dir(Some(dir.clone())).unwrap();
+        assert!(!loaded_legacy
+            .get_profile("dev")
+            .await
+            .unwrap()
+            .commands
+            .fast_auto_approve_allow
+            .is_empty());
+
+        let mut empty_dev = builtin_preset_by_id("dev").unwrap();
+        empty_dev.commands.fast_auto_approve_allow.clear();
+        loaded_legacy.save_profile(empty_dev).await.unwrap();
+        let reloaded_empty = LocalPolicyProvider::load_from_dir(Some(dir.clone())).unwrap();
+        assert!(reloaded_empty
+            .get_profile("dev")
+            .await
+            .unwrap()
+            .commands
+            .fast_auto_approve_allow
+            .is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -9,6 +9,7 @@ use similar::{ChangeTag, TextDiff};
 use uuid::Uuid;
 
 use crate::core::traits::{CoreError, CoreResult};
+use crate::security::{ensure_private_dir, ensure_private_file};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -155,9 +156,10 @@ pub struct SnapshotStore {
 impl SnapshotStore {
     pub fn open(db_path: PathBuf) -> CoreResult<Self> {
         if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| CoreError::Storage(e.to_string()))?;
+            ensure_private_dir(parent).map_err(|e| CoreError::Storage(e.to_string()))?;
         }
-        let conn = Connection::open(db_path).map_err(|e| CoreError::Storage(e.to_string()))?;
+        let conn = Connection::open(&db_path).map_err(|e| CoreError::Storage(e.to_string()))?;
+        ensure_private_file(&db_path);
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS file_snapshots (
                 id TEXT PRIMARY KEY,

@@ -45,6 +45,7 @@ interface RawTextFields {
   autoAllow: string;
   requireHitl: string;
   hardBlock: string;
+  fastAutoApproveAllow: string;
 }
 
 function parseLines(text: string): string[] {
@@ -62,6 +63,7 @@ function toRawFields(profile: PolicyProfile): RawTextFields {
     autoAllow: profile.commands.auto_allow.join("\n"),
     requireHitl: profile.commands.require_hitl.join("\n"),
     hardBlock: profile.commands.hard_block.join("\n"),
+    fastAutoApproveAllow: (profile.commands.fast_auto_approve_allow ?? []).join("\n"),
   };
 }
 
@@ -84,6 +86,7 @@ export function PolicyEditorModal() {
     autoAllow: "",
     requireHitl: "",
     hardBlock: "",
+    fastAutoApproveAllow: "",
   });
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -124,6 +127,10 @@ export function PolicyEditorModal() {
         auto_allow: parseLines(rawFields.autoAllow),
         require_hitl: parseLines(rawFields.requireHitl),
         hard_block: parseLines(rawFields.hardBlock),
+        fast_auto_approve_allow:
+          draft.environment === "dev"
+            ? parseLines(rawFields.fastAutoApproveAllow)
+            : [],
       },
     };
   }, [draft, rawFields]);
@@ -773,6 +780,25 @@ export function PolicyEditorModal() {
                   />
                 </label>
               </div>
+
+              {draft.environment === "dev" && (
+                <label className="block space-y-1">
+                  <span className="font-medium text-amber-400">
+                    OPEN Fast Auto-Approve Allowlist (Files + Cmds only — everything else requires HITL)
+                  </span>
+                  <textarea
+                    rows={4}
+                    value={rawFields.fastAutoApproveAllow}
+                    onChange={(e) =>
+                      setRawFields((prev) => ({
+                        ...prev,
+                        fastAutoApproveAllow: e.target.value,
+                      }))
+                    }
+                    className="w-full rounded-md border bg-background p-2 font-mono text-[11px] outline-none focus:border-amber-500/60"
+                  />
+                </label>
+              )}
             </>
           )}
         </div>

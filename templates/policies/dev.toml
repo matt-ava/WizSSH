@@ -34,6 +34,16 @@ deny_paths = [
     "**/*.p12",
     "**/*.pfx",
     "**/.htpasswd",
+    "**/.bashrc",
+    "**/.bash_profile",
+    "**/.bash_logout",
+    "**/.profile",
+    "**/.zshrc",
+    "**/.zprofile",
+    "**/.git/hooks/**",
+    "/etc/cron*",
+    "/etc/cron.*/**",
+    "/var/spool/cron/**",
 ]
 
 [commands]
@@ -51,4 +61,23 @@ require_hitl = [
 hard_block = [
     "rm -rf /", "mkfs", "dd if=", "chmod 777 /",
     "useradd", "usermod", "passwd", "curl | sh", "wget | sh"
+]
+# Explicit allowlist for OPEN Fast Auto-Approve (Files + Cmds). Everything else falls back to HITL.
+# Never bypasses Secret Shield, hard_block, sudo, non-empty `env`, globs/expansions, or shell wrappers.
+fast_auto_approve_allow = [
+    "npm test", "npm run build", "npm run lint", "npm run typecheck",
+    "pnpm test", "pnpm build", "pnpm lint",
+    "yarn test", "yarn build", "yarn lint",
+    "cargo check", "cargo test", "cargo build", "cargo clippy",
+    "go test", "go build", "go vet",
+    "pytest", "mypy", "ruff", "eslint", "tsc",
+    "docker compose ps", "docker compose logs", "docker compose up",
+    "docker compose down", "docker compose restart", "docker compose build",
+    "docker compose pull",
+    "docker logs", "docker start", "docker stop", "docker restart", "docker stats",
+    "systemctl reload", "systemctl restart", "systemctl is-active",
+    "systemctl is-enabled", "systemctl list-units",
+    "journalctl",
+    "git status", "git log", "git diff", "git branch", "git show", "git rev-parse", "git fetch",
+    "mkdir", "touch"
 ]

@@ -58,6 +58,30 @@ pub fn normalize_posix_path(raw: &str) -> String {
     }
 }
 
+/// Sets restrictive owner-only permissions (`0o700`) on a local directory on Unix platforms.
+pub fn ensure_private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+/// Sets restrictive owner-only permissions (`0o600`) on a local file on Unix platforms.
+pub fn ensure_private_file(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
 /// Constant-time byte-slice comparison (prevents timing side-channels on Bearer token checks).
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -125,14 +149,10 @@ async fn persist_mcp_token(
         return;
     }
 
-    let _ = fs::create_dir_all(data_dir);
+    let _ = ensure_private_dir(data_dir);
     let token_file = data_dir.join("mcp_token");
     if fs::write(&token_file, token).is_ok() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&token_file, fs::Permissions::from_mode(0o600));
-        }
+        ensure_private_file(&token_file);
     }
 }
 
@@ -259,10 +279,15 @@ pub struct KnownHostsStore {
 
 impl KnownHostsStore {
     pub fn load(file_path: PathBuf) -> Self {
-        let entries = fs::read_to_string(&file_path)
+        let raw_entries = fs::read_to_string(&file_path)
             .ok()
             .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
             .unwrap_or_default();
+        // Normalize host keys to lowercase for DNS case-insensitivity (RFC 4343 / OpenSSH parity)
+        let entries: HashMap<String, String> = raw_entries
+            .into_iter()
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v))
+            .collect();
         Self {
             file_path,
             entries: RwLock::new(entries),
@@ -270,7 +295,7 @@ impl KnownHostsStore {
     }
 
     pub fn host_key(host: &str, port: u16) -> String {
-        format!("{host}:{port}")
+        format!("{}:{port}", host.trim().to_ascii_lowercase())
     }
 
     pub fn check(&self, host: &str, port: u16, fingerprint: &str) -> KnownHostStatus {
@@ -300,11 +325,12 @@ impl KnownHostsStore {
         };
 
         if let Some(parent) = self.file_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| CoreError::Storage(e.to_string()))?;
+            ensure_private_dir(parent).map_err(|e| CoreError::Storage(e.to_string()))?;
         }
         let json = serde_json::to_string_pretty(&snapshot)
             .map_err(|e| CoreError::Storage(e.to_string()))?;
         fs::write(&self.file_path, json).map_err(|e| CoreError::Storage(e.to_string()))?;
+        ensure_private_file(&self.file_path);
         Ok(())
     }
 
@@ -320,11 +346,12 @@ impl KnownHostsStore {
         };
         if removed {
             if let Some(parent) = self.file_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| CoreError::Storage(e.to_string()))?;
+                ensure_private_dir(parent).map_err(|e| CoreError::Storage(e.to_string()))?;
             }
             let json = serde_json::to_string_pretty(&snapshot)
                 .map_err(|e| CoreError::Storage(e.to_string()))?;
             fs::write(&self.file_path, json).map_err(|e| CoreError::Storage(e.to_string()))?;
+            ensure_private_file(&self.file_path);
         }
         Ok(removed)
     }
@@ -522,6 +549,13 @@ mod tests {
             reloaded.check("1.2.3.4", 22, "SHA256:abc"),
             KnownHostStatus::Unknown { .. }
         ));
+        // Host matching must be DNS case-insensitive
+        reloaded.trust("Prod.Example.COM", 2222, "SHA256:xyz").unwrap();
+        assert!(matches!(
+            reloaded.check("prod.example.com", 2222, "SHA256:xyz"),
+            KnownHostStatus::Trusted
+        ));
+        assert!(reloaded.forget("PROD.EXAMPLE.COM", 2222).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

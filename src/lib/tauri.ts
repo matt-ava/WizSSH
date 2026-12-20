@@ -23,6 +23,7 @@ export interface CommandPolicy {
   auto_allow: string[];
   require_hitl: string[];
   hard_block: string[];
+  fast_auto_approve_allow?: string[];
 }
 
 export interface PolicyProfile {
@@ -331,6 +332,7 @@ export type ApprovalPayload =
       cwd: string;
       use_sudo: boolean;
       risk: CommandRiskTier;
+      env?: [string, string][];
     };
 
 export interface ApprovalRequest {

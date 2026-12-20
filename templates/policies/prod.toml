@@ -34,6 +34,16 @@ deny_paths = [
     "**/*.p12",
     "**/*.pfx",
     "**/.htpasswd",
+    "**/.bashrc",
+    "**/.bash_profile",
+    "**/.bash_logout",
+    "**/.profile",
+    "**/.zshrc",
+    "**/.zprofile",
+    "**/.git/hooks/**",
+    "/etc/cron*",
+    "/etc/cron.*/**",
+    "/var/spool/cron/**",
 ]
 
 [commands]

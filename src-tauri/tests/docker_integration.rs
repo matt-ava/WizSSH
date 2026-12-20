@@ -27,11 +27,31 @@ async fn docker_ssh_available(port: u16) -> bool {
     TcpStream::connect(("127.0.0.1", port)).await.is_ok()
 }
 
-struct AutoApproveChannel;
+struct RecordingAutoApproveChannel {
+    captured: std::sync::Mutex<Vec<ApprovalRequest>>,
+    mutate_on_next: tokio::sync::Mutex<Option<(Arc<wizssh_lib::ssh::client::SshClient>, String, String)>>,
+}
+
+impl RecordingAutoApproveChannel {
+    fn new() -> Self {
+        Self {
+            captured: std::sync::Mutex::new(Vec::new()),
+            mutate_on_next: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    fn take_captured(&self) -> Vec<ApprovalRequest> {
+        std::mem::take(&mut *self.captured.lock().unwrap())
+    }
+}
 
 #[async_trait]
-impl ApprovalChannel for AutoApproveChannel {
-    async fn request_approval(&self, _request: ApprovalRequest) -> CoreResult<ApprovalDecision> {
+impl ApprovalChannel for RecordingAutoApproveChannel {
+    async fn request_approval(&self, request: ApprovalRequest) -> CoreResult<ApprovalDecision> {
+        if let Some((client, path, content)) = self.mutate_on_next.lock().await.take() {
+            let _ = client.write_file_text(&path, &content, false, None).await;
+        }
+        self.captured.lock().unwrap().push(request);
         Ok(ApprovalDecision::Approved)
     }
 }
@@ -365,6 +385,7 @@ async fn integration_ssh_sftp_sudo_and_mcp_against_docker() {
     }
     let token = "test-secret-bearer-token".to_string();
 
+    let approval_channel = Arc::new(RecordingAutoApproveChannel::new());
     let mcp_ctx = Arc::new(McpContext {
         sessions: sessions.clone(),
         policies,
@@ -372,12 +393,24 @@ async fn integration_ssh_sftp_sudo_and_mcp_against_docker() {
         snapshots,
         storage,
         credentials: Arc::new(TestCreds),
-        approval: Arc::new(AutoApproveChannel),
+        approval: approval_channel.clone(),
         redactor: Arc::new(SecretRedactor::new()),
         emitter: Arc::new(NoopUiEmitter),
         token: Arc::new(tokio::sync::RwLock::new(token.clone())),
     });
     let mcp_info = start_mcp_server(mcp_ctx, 0).await.expect("start mcp");
+
+    // 7a0. /health must reject non-loopback Host headers (DNS rebinding / fingerprinting guard)
+    {
+        let mut s = TcpStream::connect(("127.0.0.1", mcp_info.port)).await.unwrap();
+        s.write_all(b"GET /health HTTP/1.1\r\nHost: evil.example:38471\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).await.unwrap();
+        let status_line = String::from_utf8_lossy(&raw).lines().next().unwrap_or("").to_string();
+        assert!(status_line.contains("403"), "expected 403 on bad Host /health, got {status_line}");
+    }
 
     // 7a. Unauthorized request must fail with 401
     let (status_unauth, _) = mcp_post(
@@ -573,6 +606,58 @@ async fn integration_ssh_sftp_sudo_and_mcp_against_docker() {
     .await;
     assert_eq!(df_resp["result"]["isError"], false);
 
+    // 7e2. v0.3 Regression: `env` on AutoAllow command MUST NOT auto-allow (blocked on STRICT without Break-Glass)
+    let (_, env_strict_resp) = mcp_post(
+        mcp_info.port,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 51,
+            "method": "tools/call",
+            "params": {
+                "name": "execute_command",
+                "arguments": {
+                    "session_id": ubuntu_sess.session_id,
+                    "command": "df -h",
+                    "env": { "APP_MODE": "debug" },
+                    "reason": "env injection check on strict"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(env_strict_resp["result"]["isError"], true);
+    assert!(env_strict_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Break-Glass"));
+
+    // 7e3. v0.3 Regression: STRICT read_paths must block bare relative filenames (`cat passwd` with `cwd: /etc`)
+    let (_, rel_strict_resp) = mcp_post(
+        mcp_info.port,
+        &token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 52,
+            "method": "tools/call",
+            "params": {
+                "name": "execute_command",
+                "arguments": {
+                    "session_id": ubuntu_sess.session_id,
+                    "cwd": "/etc",
+                    "command": "cat hosts",
+                    "reason": "relative path read outside strict read_paths"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(rel_strict_resp["result"]["isError"], true);
+    assert!(rel_strict_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("outside STRICT read scope"));
+
     // 7f. Writing in PROD is blocked without Break-Glass
     let (_, blocked_write) = mcp_post(
         mcp_info.port,
@@ -677,6 +762,80 @@ async fn integration_ssh_sftp_sudo_and_mcp_against_docker() {
         assert!(patched_text.contains("service=alpine-worker"));
         assert!(patched_text.contains("mode=surgical"));
         // Restore original alpine config
+        live_alpine
+            .client
+            .write_file_text(
+                "/opt/alpine-app/app.conf",
+                "service=alpine-worker\nmode=minimal\n",
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // 7h2. v0.3 Regression: `execute_command` with `env` on DEV must trigger HITL and pass `env` to ApprovalPayload
+        let _ = approval_channel.take_captured();
+        let (_, env_dev_resp) = mcp_post(
+            mcp_info.port,
+            &token,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 73,
+                "method": "tools/call",
+                "params": {
+                    "name": "execute_command",
+                    "arguments": {
+                        "session_id": alpine_sid,
+                        "command": "uname -s",
+                        "env": { "DEMO_FLAG": "on" },
+                        "reason": "verify env shown in HITL"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(env_dev_resp["result"]["isError"], false);
+        let captured = approval_channel.take_captured();
+        assert_eq!(captured.len(), 1, "expected HITL request when `env` is supplied");
+        match &captured[0].payload {
+            wizssh_lib::core::models::ApprovalPayload::CommandExec { env, .. } => {
+                assert_eq!(env, &vec![("DEMO_FLAG".to_string(), "on".to_string())]);
+            }
+            other => panic!("expected CommandExec payload, got {other:?}"),
+        }
+
+        // 7h3. v0.3 Regression: TOCTOU conflict aborts `propose_file_edit` when file changes during HITL wait
+        *approval_channel.mutate_on_next.lock().await = Some((
+            live_alpine.client.clone(),
+            "/opt/alpine-app/app.conf".to_string(),
+            "service=alpine-worker\nmode=external_change\n".to_string(),
+        ));
+        let (_, toctou_resp) = mcp_post(
+            mcp_info.port,
+            &token,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 74,
+                "method": "tools/call",
+                "params": {
+                    "name": "propose_file_edit",
+                    "arguments": {
+                        "session_id": alpine_sid,
+                        "path": "/opt/alpine-app/app.conf",
+                        "new_content": "service=alpine-worker\nmode=stale_ai_edit\n",
+                        "reason": "test TOCTOU conflict"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(toctou_resp["result"]["isError"], true);
+        assert!(toctou_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("TOCTOU conflict"));
+
+        // Restore original alpine config after TOCTOU test
         live_alpine
             .client
             .write_file_text(

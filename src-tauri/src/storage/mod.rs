@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::core::models::EnvironmentTier;
 use crate::core::traits::{CoreError, CoreResult};
+use crate::security::{ensure_private_dir, ensure_private_file};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedHostProfile {
@@ -52,9 +53,10 @@ pub struct WorkspaceStorage {
 impl WorkspaceStorage {
     pub fn open(db_path: PathBuf) -> CoreResult<Self> {
         if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| CoreError::Storage(e.to_string()))?;
+            ensure_private_dir(parent).map_err(|e| CoreError::Storage(e.to_string()))?;
         }
-        let conn = Connection::open(db_path).map_err(|e| CoreError::Storage(e.to_string()))?;
+        let conn = Connection::open(&db_path).map_err(|e| CoreError::Storage(e.to_string()))?;
+        ensure_private_file(&db_path);
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS saved_hosts (
                 id TEXT PRIMARY KEY,
@@ -170,8 +172,9 @@ impl WorkspaceStorage {
         let rows = stmt
             .query_map([], |row| {
                 let env_str: String = row.get(8)?;
+                // Fail-closed: corrupted or unrecognized tier defaults to Locked (Human-Only), never Open (Dev).
                 let environment: EnvironmentTier =
-                    serde_json::from_str(&env_str).unwrap_or(EnvironmentTier::Dev);
+                    serde_json::from_str(&env_str).unwrap_or(EnvironmentTier::Locked);
                 let read_str: String = row.get(10)?;
                 let write_str: String = row.get(11)?;
                 Ok(SavedHostProfile {
@@ -453,6 +456,25 @@ mod tests {
         store.delete_snippet(&saved_snip.id).unwrap();
         assert!(store.list_snippets().unwrap().is_empty());
 
+        let _ = std::fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn corrupted_environment_row_fails_closed_to_locked() {
+        let tmp = std::env::temp_dir().join(format!("wizssh_ws_failclosed_{}.db", Uuid::new_v4()));
+        let store = WorkspaceStorage::open(tmp.clone()).unwrap();
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO saved_hosts (id, alias, hostname, port, user, auth_kind, environment)
+                 VALUES ('bad1', 'corrupt-host', '10.0.0.9', 22, 'ops', 'ssh_agent', '\"unknown_future_tier\"')",
+                [],
+            )
+            .unwrap();
+        }
+        let hosts = store.list_hosts().unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].environment, EnvironmentTier::Locked);
         let _ = std::fs::remove_file(tmp);
     }
 }

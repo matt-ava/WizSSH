@@ -30,7 +30,7 @@ use crate::docker::{
 use crate::monitor::{collect_system_health, inspect_service_status, SystemHealthReport};
 use crate::policy::command_guard::{
     classify_command, command_blocks_fast_auto_approve, extract_command_segments,
-    extract_command_tokens,
+    extract_command_tokens, extract_strict_file_read_paths,
 };
 use crate::policy::{
     evaluate_path_access, evaluate_paths_batch, is_secret_denied, with_host_path_overrides,
@@ -449,8 +449,11 @@ pub async fn start_mcp_server(
     })
 }
 
-async fn handle_health() -> Json<Value> {
-    Json(json!({ "status": "ok", "service": "wizssh-mcp" }))
+async fn handle_health(headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
+    if !is_valid_local_headers(&headers) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(Json(json!({ "status": "ok", "service": "wizssh-mcp" })))
 }
 
 async fn handle_mcp_rpc(
@@ -1246,11 +1249,43 @@ const BLOCKED_ENV_NAMES: &[&str] = &[
     "SHELLOPTS",
     "BASHOPTS",
     "CDPATH",
+    "ZDOTDIR",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "GIT_SSH_COMMAND",
+    "GIT_SSH",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_EXEC_PATH",
+    "GIT_TEMPLATE_DIR",
+    "GIT_PAGER",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "PYTHONSTARTUP",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONUSERBASE",
+    "PERL5OPT",
+    "PERL5LIB",
+    "RUBYOPT",
+    "RUBYLIB",
+    "OPENSSL_CONF",
+    "SSLKEYLOGFILE",
+    "PAGER",
+    "SYSTEMD_PAGER",
+    "LESSOPEN",
+    "LESSCLOSE",
+    "EDITOR",
+    "VISUAL",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
 ];
 
-fn build_env_prefix(env_val: Option<&Value>) -> Result<String, String> {
+fn build_env_prefix(env_val: Option<&Value>) -> Result<(String, Vec<(String, String)>), String> {
     let Some(val) = env_val else {
-        return Ok(String::new());
+        return Ok((String::new(), Vec::new()));
     };
     let Some(map) = val.as_object() else {
         return Err("`env` must be a JSON object of string key-value pairs.".to_string());
@@ -1258,8 +1293,12 @@ fn build_env_prefix(env_val: Option<&Value>) -> Result<String, String> {
     if map.len() > 32 {
         return Err("Too many `env` variables (max 32 per call).".to_string());
     }
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
     let mut parts = Vec::with_capacity(map.len());
-    for (k, v) in map {
+    let mut pairs = Vec::with_capacity(map.len());
+    for k in keys {
+        let v = &map[k];
         let valid_name = !k.is_empty()
             && k.len() <= 128
             && k.bytes().enumerate().all(|(i, b)| {
@@ -1273,9 +1312,14 @@ fn build_env_prefix(env_val: Option<&Value>) -> Result<String, String> {
             return Err(format!("Invalid env variable name `{k}`."));
         }
         let upper = k.to_ascii_uppercase();
-        if BLOCKED_ENV_NAMES.contains(&upper.as_str()) || upper.starts_with("LD_") {
+        if BLOCKED_ENV_NAMES.contains(&upper.as_str())
+            || upper.starts_with("LD_")
+            || upper.starts_with("DYLD_")
+            || upper.starts_with("BASH_FUNC_")
+            || upper.starts_with("GIT_CONFIG_")
+        {
             return Err(format!(
-                "Blocked env variable `{k}`: loader/shell control variables cannot be overridden via MCP."
+                "Blocked env variable `{k}`: loader/shell/runtime control variables cannot be overridden via MCP."
             ));
         }
         let Some(s) = v.as_str() else {
@@ -1285,8 +1329,32 @@ fn build_env_prefix(env_val: Option<&Value>) -> Result<String, String> {
             return Err(format!("Env variable `{k}` exceeds 8 KB limit."));
         }
         parts.push(format!("export {k}={}; ", posix_shell_escape(s)));
+        pairs.push((k.clone(), s.to_string()));
     }
-    Ok(parts.concat())
+    Ok((parts.concat(), pairs))
+}
+
+/// Parses a `grep -rn -F -H` output line (`path:line:content`) using a non-greedy path capture
+/// so colons inside matched content (e.g. `http://u:p@host:5432:99:x`) never distort the filename.
+fn parse_grep_line_path(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b':' {
+            let after = &line[idx + 1..];
+            if let Some(next_colon) = after.find(':') {
+                let digits = &after[..next_colon];
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    let path = &line[..idx];
+                    if !path.is_empty() {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+        idx += 1;
+    }
+    None
 }
 
 fn head_tail_truncate(text: &str, max_chars: Option<usize>) -> (String, bool) {
@@ -1681,6 +1749,7 @@ async fn handle_connect_saved_host(
                 cwd: "/".to_string(),
                 use_sudo: false,
                 risk: CommandRiskTier::RequireHitl,
+                env: Vec::new(),
             },
             created_at: Utc::now(),
             rpc_request_id: rpc_id,
@@ -2550,21 +2619,20 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
             emit_pulse("searching", &real_path, &format!("AI searching `{query}`"));
             // Portable across GNU Linux & Alpine BusyBox (no GNU-only `-I` or `--exclude`),
             // `-H` preserves filename even on single-file targets, `--` stops flag injection.
+            // Remote cap is 1000 lines (filtered down to 200 in Rust) so denied files do not starve matches.
             let cmd = if mode == "name" {
                 format!(
-                    "find {} -maxdepth 4 -iname {} 2>/dev/null | head -n 200",
+                    "find {} -maxdepth 4 -not -path '*/.git/*' -iname {} 2>/dev/null | head -n 1000",
                     posix_shell_escape(&real_path),
                     posix_shell_escape(&format!("*{query}*"))
                 )
             } else {
                 format!(
-                    "grep -rn -F -H -- {} {} 2>/dev/null | head -n 200",
+                    "grep -rn -F -H -- {} {} 2>/dev/null | head -n 1000",
                     posix_shell_escape(query),
                     posix_shell_escape(&real_path)
                 )
             };
-
-            let grep_line_re = Regex::new(r"^(.+):(\d+):(.*)$").unwrap();
 
             let search_res = match sess.client.exec(&cmd, None, 15).await {
                 Ok(res) => Ok(res),
@@ -2593,23 +2661,23 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                                     unique_paths.push(p.to_string());
                                 }
                             }
-                        } else if let Some(caps) = grep_line_re.captures(line) {
-                            let p = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-                            if !p.is_empty() {
-                                // Guard against filenames containing `:` by verifying no prefix segment is secret-denied
-                                let mut prefix_blocked = false;
-                                for (idx, _) in p.match_indices(':') {
-                                    let sub = &p[..idx];
-                                    if is_secret_denied(&profile, sub).unwrap_or(true) {
-                                        prefix_blocked = true;
-                                        break;
-                                    }
+                        } else if let Some(p) = parse_grep_line_path(line) {
+                            // Guard against filenames containing `:` by verifying no prefix segment (raw or symlink-resolved) is secret-denied
+                            let mut prefix_blocked = false;
+                            for (idx, _) in p.match_indices(':') {
+                                let sub = &p[..idx];
+                                let sub_real = sess.client.canonicalize_path(sub).await;
+                                if is_secret_denied(&profile, sub).unwrap_or(true)
+                                    || is_secret_denied(&profile, &sub_real).unwrap_or(true)
+                                {
+                                    prefix_blocked = true;
+                                    break;
                                 }
-                                if !prefix_blocked {
-                                    parsed_entries.push((line, p.to_string()));
-                                    if !unique_paths.iter().any(|x| x == p) {
-                                        unique_paths.push(p.to_string());
-                                    }
+                            }
+                            if !prefix_blocked {
+                                parsed_entries.push((line, p.to_string()));
+                                if !unique_paths.iter().any(|x| x == p) {
+                                    unique_paths.push(p.to_string());
                                 }
                             }
                         }
@@ -2640,6 +2708,7 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                         .into_iter()
                         .filter(|(_, p)| allowed_map.get(p).copied().unwrap_or(false))
                         .map(|(line, _)| line)
+                        .take(200)
                         .collect();
 
                     let (redacted, _) = ctx.redactor.redact(&safe_lines.join("\n"));
@@ -2781,6 +2850,7 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                         cwd: summary.cwd.clone(),
                         use_sudo: false,
                         risk: class.tier,
+                        env: Vec::new(),
                     },
                     created_at: Utc::now(),
                     rpc_request_id: rpc_id.clone(),
@@ -3192,11 +3262,13 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
 
             let sudo_pw = sess.sudo_cache.get();
             if existed_before {
-                let current_hash = match sess.client.read_file_safe(&real_path, 512 * 1024).await {
-                    Ok(cur) => Some(cur.sha256),
+                let current_hash_res = match sess.client.read_file_safe(&real_path, 512 * 1024).await {
+                    Ok(cur) if cur.truncated => Err("file grew beyond 512 KB during approval wait".to_string()),
+                    Ok(cur) => Ok(cur.sha256),
                     Err(SshError::PermissionDenied(_)) if use_sudo && !post_summary.sftp_only => {
                         let cat_cmd = format!("head -c 524289 -- {}", posix_shell_escape(&real_path));
-                        sess.client
+                        match sess
+                            .client
                             .exec_elevated(
                                 &cat_cmd,
                                 None,
@@ -3204,14 +3276,22 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                                 15,
                             )
                             .await
-                            .ok()
-                            .filter(|er| er.exit_code == 0)
-                            .map(|er| sha256_hex(er.stdout.as_bytes()))
+                        {
+                            Ok(er) if er.exit_code == 0 && er.stdout.len() <= 512 * 1024 => {
+                                Ok(sha256_hex(er.stdout.as_bytes()))
+                            }
+                            Ok(er) if er.exit_code == 0 => {
+                                Err("file grew beyond 512 KB during approval wait".to_string())
+                            }
+                            Ok(er) => Err(format!("elevated hash check failed (exit {})", er.exit_code)),
+                            Err(e) => Err(e.to_string()),
+                        }
                     }
-                    Err(_) => None,
+                    Err(e) => Err(e.to_string()),
                 };
-                if let Some(cur_h) = current_hash {
-                    if cur_h != original_sha256 {
+                match current_hash_res {
+                    Ok(cur_h) if cur_h == original_sha256 => {}
+                    Ok(_) => {
                         emit_pulse("error", &real_path, "Write aborted (TOCTOU conflict)");
                         return tool_text(
                             format!(
@@ -3219,6 +3299,41 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                             ),
                             true,
                         );
+                    }
+                    Err(detail) => {
+                        // Fail-closed: never proceed with a write when post-HITL integrity verification fails
+                        emit_pulse("error", &real_path, "Write aborted (TOCTOU verification failed)");
+                        return tool_text(
+                            format!(
+                                "Write aborted (TOCTOU verification failed): could not verify `{real_path}` before writing ({detail})."
+                            ),
+                            true,
+                        );
+                    }
+                }
+            } else {
+                // Fail-closed for new-file creation: abort if the file was created while waiting for approval
+                match sess.client.read_file_safe(&real_path, 64).await {
+                    Ok(_) | Err(SshError::PermissionDenied(_)) => {
+                        emit_pulse("error", &real_path, "Write aborted (TOCTOU conflict)");
+                        return tool_text(
+                            format!(
+                                "Write aborted (TOCTOU conflict): `{real_path}` did not exist before approval but was created while waiting. Re-read and propose again."
+                            ),
+                            true,
+                        );
+                    }
+                    Err(e) => {
+                        let low = e.to_string().to_lowercase();
+                        if !low.contains("no such file") && !low.contains("not found") {
+                            emit_pulse("error", &real_path, "Write aborted (TOCTOU verification failed)");
+                            return tool_text(
+                                format!(
+                                    "Write aborted (TOCTOU verification failed): could not confirm `{real_path}` is still absent ({e})."
+                                ),
+                                true,
+                            );
+                        }
                     }
                 }
             }
@@ -3312,8 +3427,8 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                 .get("max_output_chars")
                 .and_then(|v| v.as_u64())
                 .map(|n| (n as usize).clamp(500, 200_000));
-            let env_prefix = match build_env_prefix(args.get("env")) {
-                Ok(p) => p,
+            let (env_prefix, env_pairs) = match build_env_prefix(args.get("env")) {
+                Ok(v) => v,
                 Err(msg) => return tool_text(msg, true),
             };
 
@@ -3321,17 +3436,18 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                 return tool_text("Server is in SFTP-only mode; shell command execution is unavailable.", true);
             }
 
-            // Secret Shield on per-call env values (e.g. CFG=/root/.ssh/id_rsa)
-            if let Some(env_obj) = args.get("env").and_then(|v| v.as_object()) {
-                for val in env_obj.values().filter_map(|v| v.as_str()) {
-                    for candidate in extract_command_path_candidates(val, &real_cwd) {
-                        if is_secret_denied(&profile, &candidate).unwrap_or(false) {
-                            emit_pulse("blocked_secret", command, "Blocked env value referencing Secret Shield file");
-                            return tool_text(
-                                format!("Blocked by Secret Shield: env value references protected path `{val}`."),
-                                true,
-                            );
-                        }
+            // Secret Shield on per-call env values (both raw and symlink-canonicalized paths)
+            for (_, val) in &env_pairs {
+                for candidate in extract_command_path_candidates(val, &real_cwd) {
+                    let resolved = sess.client.canonicalize_path(&candidate).await;
+                    if is_secret_denied(&profile, &candidate).unwrap_or(false)
+                        || is_secret_denied(&profile, &resolved).unwrap_or(false)
+                    {
+                        emit_pulse("blocked_secret", command, "Blocked env value referencing Secret Shield file");
+                        return tool_text(
+                            format!("Blocked by Secret Shield: env value references protected path `{val}`."),
+                            true,
+                        );
                     }
                 }
             }
@@ -3400,7 +3516,9 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
             }
 
             // Enforce `read_paths` scope on every segment of AutoAllow filesystem observation commands (`ls`, `stat`, `du`, `df`)
-            let mut needs_hitl = class.tier == CommandRiskTier::RequireHitl || use_sudo;
+            // and always require HITL whenever per-call `env` variables are supplied.
+            let has_custom_env = !env_pairs.is_empty();
+            let mut needs_hitl = class.tier == CommandRiskTier::RequireHitl || use_sudo || has_custom_env;
             if !needs_hitl {
                 'seg_check: for seg in extract_command_segments(command) {
                     let exe = seg
@@ -3435,11 +3553,13 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
             let mut decision_label = "auto_allowed".to_string();
             let mut was_edited = false;
 
-            // Optional OPEN (`dev`) Auto-Approve for non-destructive commands:
+            // Optional OPEN (`dev`) Fast Auto-Approve for explicitly allowlisted dev commands:
             // NEVER bypasses Secret Shield (already checked above), `hard_block`, `sudo`/`doas`/`su`,
-            // shell expansions/globs, sub-shell wrappers (`sh -c`), scripting interpreters, or raw encoders.
+            // non-empty `env`, shell expansions/globs, sub-shell wrappers, interpreters, or commands
+            // outside `profile.commands.fast_auto_approve_allow`.
             let invokes_priv = use_sudo || command_invokes_privilege_escalation(&cmd_tokens);
-            let fast_auto_blocked = command_blocks_fast_auto_approve(command).is_some();
+            let fast_auto_blocked =
+                has_custom_env || command_blocks_fast_auto_approve(command, &profile.commands).is_some();
             let auto_approve_cmd_decision = if needs_hitl
                 && summary.environment == EnvironmentTier::Dev
                 && !invokes_priv
@@ -3466,54 +3586,28 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
             }
 
             if needs_hitl {
-                let is_pure_read_only_hitl = class.is_read_only && !invokes_priv;
+                let is_pure_read_only_hitl = class.is_read_only && !invokes_priv && !has_custom_env;
                 if profile.require_break_glass_for_writes && !bg_active {
                     if !is_pure_read_only_hitl {
                         return tool_text(
-                            "Server is in STRICT (Read-Only) mode. Ask the human operator to activate a Break-Glass window before running mutating or privileged commands. (Read-only tools like `get_system_health`, `get_docker_overview`, and read-only diagnostic commands work without Break-Glass.)",
+                            "Server is in STRICT (Read-Only) mode. Ask the human operator to activate a Break-Glass window before running mutating, env-injected, or privileged commands. (Read-only tools like `get_system_health`, `get_docker_overview`, and read-only diagnostic commands work without Break-Glass.)",
                             true,
                         );
                     }
-                    // Enforce `read_paths` scope on read-only file-reading commands on STRICT
-                    // so out-of-scope file reads cannot slip past policy without Break-Glass.
-                    for seg in extract_command_segments(command) {
-                        let exe = seg
-                            .first()
-                            .map(|t| t.rsplit('/').next().unwrap_or(t).to_ascii_lowercase())
-                            .unwrap_or_default();
-                        if matches!(
-                            exe.as_str(),
-                            "cat" | "head" | "tail" | "grep" | "egrep" | "fgrep" | "rg" | "find"
-                                | "diff" | "file" | "readlink" | "realpath" | "wc" | "ls"
-                                | "stat" | "du" | "df"
+                    // Enforce `read_paths` scope on ALL read-only file-reading paths (including bare
+                    // relative filenames like `cat passwd` and implicit `cwd` for `ls`/`du`/`find`).
+                    for candidate in extract_strict_file_read_paths(command, &real_cwd) {
+                        let resolved = sess.client.canonicalize_path(&candidate).await;
+                        if !matches!(
+                            evaluate_path_access(&profile, &resolved, false),
+                            Ok(PathAccessVerdict::ReadOnly | PathAccessVerdict::ReadWrite)
                         ) {
-                            for tok in seg.iter().skip(1) {
-                                if tok.starts_with('-') {
-                                    continue;
-                                }
-                                let looks_like_path = tok.starts_with('/')
-                                    || tok.starts_with("./")
-                                    || tok.starts_with("../")
-                                    || tok.starts_with("~/")
-                                    || tok.contains('/');
-                                if !looks_like_path {
-                                    continue;
-                                }
-                                for candidate in extract_command_path_candidates(tok, &real_cwd) {
-                                    let resolved = sess.client.canonicalize_path(&candidate).await;
-                                    if !matches!(
-                                        evaluate_path_access(&profile, &resolved, false),
-                                        Ok(PathAccessVerdict::ReadOnly | PathAccessVerdict::ReadWrite)
-                                    ) {
-                                        return tool_text(
-                                            format!(
-                                                "Path `{tok}` is outside STRICT read scope (`read_paths`). Add the path to host read scope or activate a Break-Glass window."
-                                            ),
-                                            true,
-                                        );
-                                    }
-                                }
-                            }
+                            return tool_text(
+                                format!(
+                                    "Path `{candidate}` (resolved `{resolved}`) is outside STRICT read scope (`read_paths`). Add the path to host read scope or activate a Break-Glass window."
+                                ),
+                                true,
+                            );
                         }
                     }
                 }
@@ -3535,6 +3629,7 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                         } else {
                             class.tier
                         },
+                        env: env_pairs.clone(),
                     },
                     created_at: Utc::now(),
                     rpc_request_id: rpc_id.clone(),
@@ -3591,10 +3686,13 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                 let post_tokens = extract_command_tokens(&final_cmd);
                 let post_invokes_priv =
                     use_sudo || command_invokes_privilege_escalation(&post_tokens);
-                let post_pure_read_only = post_class.is_read_only && !post_invokes_priv;
+                let post_pure_read_only =
+                    post_class.is_read_only && !post_invokes_priv && !has_custom_env;
+                let post_auto_allowed =
+                    post_class.tier == CommandRiskTier::AutoAllow && !has_custom_env && !post_invokes_priv;
                 if post_base.require_break_glass_for_writes
                     && !post_bg
-                    && post_class.tier != CommandRiskTier::AutoAllow
+                    && !post_auto_allowed
                     && !post_pure_read_only
                 {
                     emit_pulse("blocked_secret", &final_cmd, "Command aborted after approval wait");
@@ -3842,11 +3940,57 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                 );
             }
 
-            let current = sess
+            let (current, rollback_existed, rollback_original_sha256) = match sess
                 .client
-                .read_file_text(&real_path, 512 * 1024)
+                .read_file_safe(&real_path, 512 * 1024)
                 .await
-                .unwrap_or_default();
+            {
+                Ok(r) if r.is_binary => {
+                    return tool_text(
+                        format!("Refusing to rollback binary file `{real_path}`."),
+                        true,
+                    );
+                }
+                Ok(r) if r.truncated => {
+                    return tool_text(
+                        format!(
+                            "Refusing to rollback `{real_path}`: current file exceeds 512 KB ({} bytes).",
+                            r.total_bytes
+                        ),
+                        true,
+                    );
+                }
+                Ok(r) => (r.content, true, r.sha256),
+                Err(SshError::PermissionDenied(_)) => {
+                    return tool_text(
+                        format!(
+                            "Permission denied reading `{real_path}` over SFTP before rollback. Pre-HITL elevated reads are blocked by security policy."
+                        ),
+                        true,
+                    );
+                }
+                Err(e) => {
+                    if e.is_transport_error() || sess.client.is_closed() {
+                        return report_ssh_tool_error(
+                            ctx,
+                            &sess,
+                            session_id,
+                            "mcp_rollback",
+                            Some(&real_path),
+                            "while reading file before rollback",
+                            &e,
+                            false,
+                        )
+                        .await;
+                    }
+                    let low = e.to_string().to_lowercase();
+                    if low.contains("no such file") || low.contains("not found") {
+                        (String::new(), false, String::new())
+                    } else {
+                        return tool_text(format!("Failed to read `{real_path}` before rollback: {e}"), true);
+                    }
+                }
+            };
 
             let req = ApprovalRequest {
                 id: Uuid::new_v4(),
@@ -3866,184 +4010,181 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
             };
 
             emit_pulse("awaiting_hitl", &real_path, "Waiting for human rollback approval");
-            match ctx.approval.request_approval(req).await {
-                Ok(ApprovalDecision::Approved) => {
-                    match ensure_live_session_for_mcp(ctx, session_id, sess, "before rolling back file").await {
-                        Ok((fresh, _)) => sess = fresh,
-                        Err(err_resp) => return err_resp,
-                    }
-                    let post_summary = sess.summary().await;
-                    let post_base = match ctx.policies.get_profile(&post_summary.policy_id).await {
-                        Ok(p) => p,
-                        Err(e) => {
-                            emit_pulse("error", &real_path, "Rollback aborted after approval wait");
-                            return tool_text(e.to_string(), true);
-                        }
-                    };
-                    let post_profile = with_host_path_overrides(
-                        post_base,
-                        &post_summary.extra_read_paths,
-                        &post_summary.extra_write_paths,
-                    );
-                    let post_bg = post_summary.break_glass_remaining_secs.is_some();
-                    if !post_profile.mcp_visible
-                        || post_summary.environment == EnvironmentTier::Locked
-                        || !matches!(
-                            evaluate_path_access(&post_profile, &real_path, post_bg),
-                            Ok(PathAccessVerdict::ReadWrite)
-                        )
-                        || sess.client.is_symlink(&real_path).await
-                    {
-                        emit_pulse("error", &real_path, "Rollback aborted after approval wait");
-                        return tool_text(
-                            "Rollback aborted: policy, Break-Glass, or symlink state changed during approval wait.",
-                            true,
-                        );
-                    }
-                    emit_pulse("executing", &real_path, "Rolling back file to snapshot");
-                    let sudo_pw = sess.sudo_cache.get();
-                    match sess
-                        .client
-                        .write_file_text(
-                            &real_path,
-                            &snap.content,
-                            use_sudo,
-                            sudo_pw.as_deref().map(|s| s.as_str()),
-                        )
-                        .await
-                    {
-                        Ok(()) => {
-                            emit_pulse("approved", &real_path, "File rolled back to snapshot");
-                            let _ = ctx
-                                .audit
-                                .record(AuditEvent {
-                                    id: Uuid::new_v4(),
-                                    timestamp: Utc::now(),
-                                    session_id: session_id.to_string(),
-                                    host_alias: post_summary.host_alias,
-                                    environment: post_summary.environment,
-                                    actor: ActorOrigin::McpClient {
-                                        client_name: "mcp".into(),
-                                    },
-                                    action: "mcp_rollback".into(),
-                                    target: Some(real_path.clone()),
-                                    decision: format!("restored:{snap_id}"),
-                                    exit_code: Some(0),
-                                    summary: None,
-                                })
-                                .await;
-                            tool_text(
-                                format!("Rolled back `{real_path}` to snapshot `{snap_id}`."),
-                                false,
-                            )
-                        }
-                        Err(e) => {
-                            report_ssh_tool_error(
-                                ctx,
-                                &sess,
-                                session_id,
-                                "mcp_rollback",
-                                Some(&real_path),
-                                "while rolling back file",
-                                &e,
-                                !e.is_pre_exec_disconnect(),
-                            )
-                            .await
-                        }
-                    }
-                }
-                Ok(ApprovalDecision::ApprovedWithEdits { modified_value }) => {
-                    match ensure_live_session_for_mcp(ctx, session_id, sess, "before rolling back file").await {
-                        Ok((fresh, _)) => sess = fresh,
-                        Err(err_resp) => return err_resp,
-                    }
-                    let post_summary = sess.summary().await;
-                    let post_base = match ctx.policies.get_profile(&post_summary.policy_id).await {
-                        Ok(p) => p,
-                        Err(e) => {
-                            emit_pulse("error", &real_path, "Rollback aborted after approval wait");
-                            return tool_text(e.to_string(), true);
-                        }
-                    };
-                    let post_profile = with_host_path_overrides(
-                        post_base,
-                        &post_summary.extra_read_paths,
-                        &post_summary.extra_write_paths,
-                    );
-                    let post_bg = post_summary.break_glass_remaining_secs.is_some();
-                    if !post_profile.mcp_visible
-                        || post_summary.environment == EnvironmentTier::Locked
-                        || !matches!(
-                            evaluate_path_access(&post_profile, &real_path, post_bg),
-                            Ok(PathAccessVerdict::ReadWrite)
-                        )
-                        || sess.client.is_symlink(&real_path).await
-                    {
-                        emit_pulse("error", &real_path, "Rollback aborted after approval wait");
-                        return tool_text(
-                            "Rollback aborted: policy, Break-Glass, or symlink state changed during approval wait.",
-                            true,
-                        );
-                    }
-                    emit_pulse("executing", &real_path, "Rolling back file to snapshot");
-                    let sudo_pw = sess.sudo_cache.get();
-                    match sess
-                        .client
-                        .write_file_text(
-                            &real_path,
-                            &modified_value,
-                            use_sudo,
-                            sudo_pw.as_deref().map(|s| s.as_str()),
-                        )
-                        .await
-                    {
-                        Ok(()) => {
-                            emit_pulse("approved", &real_path, "File rolled back to snapshot");
-                            let _ = ctx
-                                .audit
-                                .record(AuditEvent {
-                                    id: Uuid::new_v4(),
-                                    timestamp: Utc::now(),
-                                    session_id: session_id.to_string(),
-                                    host_alias: post_summary.host_alias,
-                                    environment: post_summary.environment,
-                                    actor: ActorOrigin::McpClient {
-                                        client_name: "mcp".into(),
-                                    },
-                                    action: "mcp_rollback".into(),
-                                    target: Some(real_path.clone()),
-                                    decision: format!("restored_edited:{snap_id}"),
-                                    exit_code: Some(0),
-                                    summary: None,
-                                })
-                                .await;
-                            tool_text(
-                                format!("Rolled back `{real_path}` to snapshot `{snap_id}` (with human edits)."),
-                                false,
-                            )
-                        }
-                        Err(e) => {
-                            report_ssh_tool_error(
-                                ctx,
-                                &sess,
-                                session_id,
-                                "mcp_rollback",
-                                Some(&real_path),
-                                "while rolling back file",
-                                &e,
-                                !e.is_pre_exec_disconnect(),
-                            )
-                            .await
-                        }
-                    }
-                }
+            let (content_to_write, decision_label, edited_suffix) = match ctx.approval.request_approval(req).await {
+                Ok(ApprovalDecision::Approved) => (snap.content.clone(), format!("restored:{snap_id}"), ""),
+                Ok(ApprovalDecision::ApprovedWithEdits { modified_value }) => (
+                    modified_value,
+                    format!("restored_edited:{snap_id}"),
+                    " (with human edits)",
+                ),
                 Ok(ApprovalDecision::Rejected { reason: why }) => {
                     emit_pulse("rejected", &real_path, &why);
-                    tool_text(format!("Rollback rejected: {why}"), true)
+                    return tool_text(format!("Rollback rejected: {why}"), true);
                 }
                 _ => {
                     emit_pulse("error", &real_path, "Rollback approval timed out");
-                    tool_text("Rollback cancelled or timed out.", true)
+                    return tool_text("Rollback cancelled or timed out.", true);
+                }
+            };
+
+            match ensure_live_session_for_mcp(ctx, session_id, sess, "before rolling back file").await {
+                Ok((fresh, _)) => sess = fresh,
+                Err(err_resp) => return err_resp,
+            }
+            let post_summary = sess.summary().await;
+            let post_base = match ctx.policies.get_profile(&post_summary.policy_id).await {
+                Ok(p) => p,
+                Err(e) => {
+                    emit_pulse("error", &real_path, "Rollback aborted after approval wait");
+                    return tool_text(e.to_string(), true);
+                }
+            };
+            let post_profile = with_host_path_overrides(
+                post_base,
+                &post_summary.extra_read_paths,
+                &post_summary.extra_write_paths,
+            );
+            let post_bg = post_summary.break_glass_remaining_secs.is_some();
+            if !post_profile.mcp_visible
+                || post_summary.environment == EnvironmentTier::Locked
+                || !matches!(
+                    evaluate_path_access(&post_profile, &real_path, post_bg),
+                    Ok(PathAccessVerdict::ReadWrite)
+                )
+                || sess.client.is_symlink(&real_path).await
+            {
+                emit_pulse("error", &real_path, "Rollback aborted after approval wait");
+                return tool_text(
+                    "Rollback aborted: policy, Break-Glass, or symlink state changed during approval wait.",
+                    true,
+                );
+            }
+
+            // Fail-closed post-HITL TOCTOU hash verification for rollback_file
+            let sudo_pw = sess.sudo_cache.get();
+            if rollback_existed {
+                let post_hash_res = match sess.client.read_file_safe(&real_path, 512 * 1024).await {
+                    Ok(cur) if cur.truncated => Err("file grew beyond 512 KB during approval wait".to_string()),
+                    Ok(cur) => Ok(cur.sha256),
+                    Err(SshError::PermissionDenied(_)) if use_sudo && !post_summary.sftp_only => {
+                        let cat_cmd = format!("head -c 524289 -- {}", posix_shell_escape(&real_path));
+                        match sess
+                            .client
+                            .exec_elevated(
+                                &cat_cmd,
+                                None,
+                                sudo_pw.as_deref().map(|s| s.as_str()),
+                                15,
+                            )
+                            .await
+                        {
+                            Ok(er) if er.exit_code == 0 && er.stdout.len() <= 512 * 1024 => {
+                                Ok(sha256_hex(er.stdout.as_bytes()))
+                            }
+                            Ok(er) if er.exit_code == 0 => {
+                                Err("file grew beyond 512 KB during approval wait".to_string())
+                            }
+                            Ok(er) => Err(format!("elevated hash check failed (exit {})", er.exit_code)),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    }
+                    Err(e) => Err(e.to_string()),
+                };
+                match post_hash_res {
+                    Ok(cur_h) if cur_h == rollback_original_sha256 => {}
+                    Ok(_) => {
+                        emit_pulse("error", &real_path, "Rollback aborted (TOCTOU conflict)");
+                        return tool_text(
+                            format!(
+                                "Rollback aborted (TOCTOU conflict): `{real_path}` was modified externally while waiting for approval. Re-read and retry rollback."
+                            ),
+                            true,
+                        );
+                    }
+                    Err(detail) => {
+                        emit_pulse("error", &real_path, "Rollback aborted (TOCTOU verification failed)");
+                        return tool_text(
+                            format!(
+                                "Rollback aborted (TOCTOU verification failed): could not verify `{real_path}` before restoring ({detail})."
+                            ),
+                            true,
+                        );
+                    }
+                }
+            } else {
+                match sess.client.read_file_safe(&real_path, 64).await {
+                    Ok(_) | Err(SshError::PermissionDenied(_)) => {
+                        emit_pulse("error", &real_path, "Rollback aborted (TOCTOU conflict)");
+                        return tool_text(
+                            format!(
+                                "Rollback aborted (TOCTOU conflict): `{real_path}` was created externally while waiting for approval."
+                            ),
+                            true,
+                        );
+                    }
+                    Err(e) => {
+                        let low = e.to_string().to_lowercase();
+                        if !low.contains("no such file") && !low.contains("not found") {
+                            emit_pulse("error", &real_path, "Rollback aborted (TOCTOU verification failed)");
+                            return tool_text(
+                                format!(
+                                    "Rollback aborted (TOCTOU verification failed): could not confirm `{real_path}` is still absent ({e})."
+                                ),
+                                true,
+                            );
+                        }
+                    }
+                }
+            }
+
+            emit_pulse("executing", &real_path, "Rolling back file to snapshot");
+            match sess
+                .client
+                .write_file_text(
+                    &real_path,
+                    &content_to_write,
+                    use_sudo,
+                    sudo_pw.as_deref().map(|s| s.as_str()),
+                )
+                .await
+            {
+                Ok(()) => {
+                    emit_pulse("approved", &real_path, "File rolled back to snapshot");
+                    let _ = ctx
+                        .audit
+                        .record(AuditEvent {
+                            id: Uuid::new_v4(),
+                            timestamp: Utc::now(),
+                            session_id: session_id.to_string(),
+                            host_alias: post_summary.host_alias,
+                            environment: post_summary.environment,
+                            actor: ActorOrigin::McpClient {
+                                client_name: "mcp".into(),
+                            },
+                            action: "mcp_rollback".into(),
+                            target: Some(real_path.clone()),
+                            decision: decision_label,
+                            exit_code: Some(0),
+                            summary: None,
+                        })
+                        .await;
+                    tool_text(
+                        format!("Rolled back `{real_path}` to snapshot `{snap_id}`{edited_suffix}."),
+                        false,
+                    )
+                }
+                Err(e) => {
+                    report_ssh_tool_error(
+                        ctx,
+                        &sess,
+                        session_id,
+                        "mcp_rollback",
+                        Some(&real_path),
+                        "while rolling back file",
+                        &e,
+                        !e.is_pre_exec_disconnect(),
+                    )
+                    .await
                 }
             }
         }
@@ -4630,6 +4771,7 @@ async fn handle_tools_call(ctx: &McpContext, params: &Value, rpc_id: Option<Stri
                         cwd: summary.cwd.clone(),
                         use_sudo,
                         risk: CommandRiskTier::RequireHitl,
+                        env: Vec::new(),
                     },
                     created_at: Utc::now(),
                     rpc_request_id: rpc_id.clone(),
@@ -5076,11 +5218,64 @@ mod tests {
         );
 
         // Per-call env validation and head+tail truncation
-        assert!(build_env_prefix(Some(&json!({"KB_TAG": "v1.2"}))).is_ok());
-        assert!(build_env_prefix(Some(&json!({"LD_PRELOAD": "/tmp/x.so"}))).is_err());
-        assert!(build_env_prefix(Some(&json!({"PATH": "/tmp"}))).is_err());
+        let (env_pref, env_pairs) =
+            build_env_prefix(Some(&json!({"Z_VAR": "2", "A_VAR": "1"}))).unwrap();
+        assert!(env_pref.starts_with("export A_VAR='1'; export Z_VAR='2'; "));
+        assert_eq!(
+            env_pairs,
+            vec![("A_VAR".into(), "1".into()), ("Z_VAR".into(), "2".into())]
+        );
+        for blocked_var in [
+            "LD_PRELOAD",
+            "DYLD_FORCE_FLAT_NAMESPACE",
+            "PATH",
+            "DOCKER_HOST",
+            "DOCKER_CONFIG",
+            "DOCKER_CONTEXT",
+            "GIT_SSH_COMMAND",
+            "GIT_EXTERNAL_DIFF",
+            "GIT_CONFIG_PARAMETERS",
+            "NODE_OPTIONS",
+            "PYTHONSTARTUP",
+            "PYTHONPATH",
+            "PERL5OPT",
+            "RUBYOPT",
+            "OPENSSL_CONF",
+            "PAGER",
+            "SYSTEMD_PAGER",
+            "BASH_FUNC_myfn",
+        ] {
+            assert!(
+                build_env_prefix(Some(&json!({ blocked_var: "evil" }))).is_err(),
+                "expected blocked env var `{blocked_var}`"
+            );
+        }
         let (cut, was_cut) = head_tail_truncate(&"a".repeat(2000), Some(500));
         assert!(was_cut && cut.contains("truncated 1500 chars"));
+
+        // Non-greedy grep line parser must extract real file path even when content contains `:<digits>:`
+        assert_eq!(
+            parse_grep_line_path("/opt/app/link_to_env:12:URL=http://u:p@db:5432:99:foo"),
+            Some("/opt/app/link_to_env")
+        );
+        assert_eq!(
+            parse_grep_line_path("/opt/app/dir:with:colon/file.conf:42:listen 80;"),
+            Some("/opt/app/dir:with:colon/file.conf")
+        );
+
+        // /health must enforce loopback Host/Origin headers against DNS rebinding & fingerprinting
+        let mut ok_headers = HeaderMap::new();
+        ok_headers.insert(axum::http::header::HOST, "127.0.0.1:38471".parse().unwrap());
+        assert!(handle_health(ok_headers).await.is_ok());
+
+        let mut bad_host = HeaderMap::new();
+        bad_host.insert(axum::http::header::HOST, "evil.example:38471".parse().unwrap());
+        assert_eq!(handle_health(bad_host).await.unwrap_err(), StatusCode::FORBIDDEN);
+
+        let mut bad_origin = HeaderMap::new();
+        bad_origin.insert(axum::http::header::HOST, "127.0.0.1:38471".parse().unwrap());
+        bad_origin.insert(axum::http::header::ORIGIN, "https://evil.example".parse().unwrap());
+        assert_eq!(handle_health(bad_origin).await.unwrap_err(), StatusCode::FORBIDDEN);
 
         // LOCKED host must be rejected consistently
         let locked_res =

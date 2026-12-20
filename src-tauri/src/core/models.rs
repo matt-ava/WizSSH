@@ -57,6 +57,10 @@ pub struct CommandPolicy {
     pub auto_allow: Vec<String>,
     pub require_hitl: Vec<String>,
     pub hard_block: Vec<String>,
+    /// Explicit allowlist of dev commands eligible for `OPEN` (`dev`) Fast Auto-Approve.
+    /// Any command not matching `auto_allow` or `fast_auto_approve_allow` falls back to HITL.
+    #[serde(default)]
+    pub fast_auto_approve_allow: Vec<String>,
 }
 
 /// Declarative policy profile persisted as TOML and editable in the UI.
@@ -114,6 +118,8 @@ pub enum ApprovalPayload {
         cwd: String,
         use_sudo: bool,
         risk: CommandRiskTier,
+        #[serde(default)]
+        env: Vec<(String, String)>,
     },
 }
 
