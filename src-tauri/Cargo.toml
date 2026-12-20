@@ -30,7 +30,7 @@ async-trait.workspace = true
 
 # SSH / SFTP core (pure Rust via ring, zero OpenSSL/CMake pain on Windows)
 russh = { version = "0.54", default-features = false, features = ["ring", "flate2", "rsa"] }
-russh-sftp = "2.1"
+russh-sftp = "4.0"
 
 # Security, Policies, Diff, Snapshots, Audit & Local MCP Server
 globset = "0.4"
