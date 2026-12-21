@@ -24,6 +24,8 @@ pub struct SessionSummary {
     #[serde(default)]
     pub proxy_jump: Option<String>,
     #[serde(default)]
+    pub forward_agent: bool,
+    #[serde(default)]
     pub disconnected: bool,
     pub environment: EnvironmentTier,
     pub base_environment: EnvironmentTier,
@@ -63,6 +65,7 @@ pub struct LiveSession {
     pub port: u16,
     pub user: String,
     pub proxy_jump: Option<String>,
+    pub forward_agent: bool,
     auth_snapshot: RwLock<AuthMethod>,
     pub environment: RwLock<EnvironmentTier>,
     pub base_environment: RwLock<EnvironmentTier>,
@@ -94,6 +97,7 @@ impl LiveSession {
             port: self.port,
             user: self.user.clone(),
             proxy_jump: self.proxy_jump.clone(),
+            forward_agent: self.forward_agent,
             disconnected: self.client.is_closed(),
             environment: *self.environment.read().await,
             base_environment: *self.base_environment.read().await,
@@ -204,7 +208,34 @@ impl SessionManager {
         accept_unknown_host_key: bool,
         proxy_jump: Option<String>,
     ) -> SshResult<SessionSummary> {
-        let client = SshClient::connect_with_options(
+        self.connect_with_full_options(
+            host_alias,
+            hostname,
+            port,
+            user,
+            auth,
+            environment,
+            accept_unknown_host_key,
+            proxy_jump,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect_with_full_options(
+        &self,
+        host_alias: String,
+        hostname: String,
+        port: u16,
+        user: String,
+        auth: AuthMethod,
+        environment: EnvironmentTier,
+        accept_unknown_host_key: bool,
+        proxy_jump: Option<String>,
+        forward_agent: bool,
+    ) -> SshResult<SessionSummary> {
+        let client = SshClient::connect_with_full_options(
             &hostname,
             port,
             &user,
@@ -212,6 +243,7 @@ impl SessionManager {
             self.known_hosts.clone(),
             accept_unknown_host_key,
             proxy_jump.as_deref(),
+            forward_agent,
         )
         .await?;
 
@@ -234,6 +266,7 @@ impl SessionManager {
             port,
             user,
             proxy_jump,
+            forward_agent,
             auth_snapshot: RwLock::new(auth),
             environment: RwLock::new(environment),
             base_environment: RwLock::new(environment),
@@ -325,7 +358,7 @@ impl SessionManager {
         }
         old.client.disconnect().await;
 
-        let new_client = SshClient::connect_with_options(
+        let new_client = SshClient::connect_with_full_options(
             &old.hostname,
             old.port,
             &old.user,
@@ -333,6 +366,7 @@ impl SessionManager {
             self.known_hosts.clone(),
             false,
             old.proxy_jump.as_deref(),
+            old.forward_agent,
         )
         .await?;
 
@@ -343,6 +377,7 @@ impl SessionManager {
             port: old.port,
             user: old.user.clone(),
             proxy_jump: old.proxy_jump.clone(),
+            forward_agent: old.forward_agent,
             auth_snapshot: RwLock::new(auth),
             environment: RwLock::new(env),
             base_environment: RwLock::new(*old.base_environment.read().await),

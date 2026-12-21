@@ -530,12 +530,23 @@ pub async fn ssh_connect(
     environment: EnvironmentTier,
     accept_unknown_host_key: bool,
     proxy_jump: Option<String>,
+    forward_agent: Option<bool>,
     extra_read_paths: Option<Vec<String>>,
     extra_write_paths: Option<Vec<String>>,
 ) -> Result<ConnectResponse, String> {
+    let resolved_forward_agent = match forward_agent {
+        Some(v) => v,
+        None => load_user_ssh_config()
+            .into_iter()
+            .find(|h| {
+                h.alias.eq_ignore_ascii_case(&host_alias)
+                    || h.hostname.eq_ignore_ascii_case(&hostname)
+            })
+            .is_some_and(|h| h.forward_agent),
+    };
     match state
         .sessions
-        .connect_with_jump(
+        .connect_with_full_options(
             host_alias.clone(),
             hostname,
             port,
@@ -544,6 +555,7 @@ pub async fn ssh_connect(
             environment,
             accept_unknown_host_key,
             proxy_jump,
+            resolved_forward_agent,
         )
         .await
     {

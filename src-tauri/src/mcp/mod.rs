@@ -77,6 +77,8 @@ pub struct OpenConnectDialogEvent {
     #[serde(default)]
     pub identity_agent: Option<String>,
     pub proxy_jump: Option<String>,
+    #[serde(default)]
+    pub forward_agent: bool,
     pub environment: EnvironmentTier,
     pub has_saved_secret: bool,
     pub extra_read_paths: Vec<String>,
@@ -673,6 +675,7 @@ mod tests {
                 key_path: None,
                 identity_agent: None,
                 proxy_jump: None,
+                forward_agent: false,
                 environment: EnvironmentTier::Dev,
                 has_saved_secret: false,
                 extra_read_paths: vec![],
@@ -690,6 +693,7 @@ mod tests {
                 key_path: None,
                 identity_agent: None,
                 proxy_jump: None,
+                forward_agent: false,
                 environment: EnvironmentTier::Locked,
                 has_saved_secret: false,
                 extra_read_paths: vec![],

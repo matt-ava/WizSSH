@@ -23,6 +23,8 @@ pub struct SavedHostProfile {
     pub identity_agent: Option<String>,
     #[serde(default)]
     pub proxy_jump: Option<String>,
+    #[serde(default)]
+    pub forward_agent: bool,
     pub environment: EnvironmentTier,
     pub has_saved_secret: bool,
     #[serde(default)]
@@ -70,6 +72,7 @@ impl WorkspaceStorage {
                 key_path TEXT,
                 identity_agent TEXT,
                 proxy_jump TEXT,
+                forward_agent INTEGER NOT NULL DEFAULT 0,
                 environment TEXT NOT NULL,
                 has_saved_secret INTEGER NOT NULL DEFAULT 0,
                 extra_read_paths TEXT NOT NULL DEFAULT '[]',
@@ -111,6 +114,10 @@ impl WorkspaceStorage {
             "ALTER TABLE saved_hosts ADD COLUMN identity_agent TEXT",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE saved_hosts ADD COLUMN forward_agent INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -133,8 +140,8 @@ impl WorkspaceStorage {
             .lock()
             .map_err(|e| CoreError::Storage(e.to_string()))?;
         conn.execute(
-            "INSERT INTO saved_hosts (id, alias, hostname, port, user, auth_kind, key_path, identity_agent, proxy_jump, environment, has_saved_secret, extra_read_paths, extra_write_paths)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            "INSERT INTO saved_hosts (id, alias, hostname, port, user, auth_kind, key_path, identity_agent, proxy_jump, forward_agent, environment, has_saved_secret, extra_read_paths, extra_write_paths)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(alias) DO UPDATE SET
                hostname=excluded.hostname,
                port=excluded.port,
@@ -143,6 +150,7 @@ impl WorkspaceStorage {
                key_path=excluded.key_path,
                identity_agent=excluded.identity_agent,
                proxy_jump=excluded.proxy_jump,
+               forward_agent=excluded.forward_agent,
                environment=excluded.environment,
                has_saved_secret=excluded.has_saved_secret,
                extra_read_paths=excluded.extra_read_paths,
@@ -157,6 +165,7 @@ impl WorkspaceStorage {
                 profile.key_path,
                 profile.identity_agent,
                 profile.proxy_jump,
+                if profile.forward_agent { 1 } else { 0 },
                 env_json,
                 if profile.has_saved_secret { 1 } else { 0 },
                 read_json,
@@ -174,18 +183,18 @@ impl WorkspaceStorage {
             .map_err(|e| CoreError::Storage(e.to_string()))?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, alias, hostname, port, user, auth_kind, key_path, identity_agent, proxy_jump, environment, has_saved_secret, extra_read_paths, extra_write_paths
+                "SELECT id, alias, hostname, port, user, auth_kind, key_path, identity_agent, proxy_jump, forward_agent, environment, has_saved_secret, extra_read_paths, extra_write_paths
                  FROM saved_hosts ORDER BY alias ASC",
             )
             .map_err(|e| CoreError::Storage(e.to_string()))?;
         let rows = stmt
             .query_map([], |row| {
-                let env_str: String = row.get(9)?;
+                let env_str: String = row.get(10)?;
                 // Fail-closed: corrupted or unrecognized tier defaults to Locked (Human-Only), never Open (Dev).
                 let environment: EnvironmentTier =
                     serde_json::from_str(&env_str).unwrap_or(EnvironmentTier::Locked);
-                let read_str: String = row.get(11)?;
-                let write_str: String = row.get(12)?;
+                let read_str: String = row.get(12)?;
+                let write_str: String = row.get(13)?;
                 Ok(SavedHostProfile {
                     id: row.get(0)?,
                     alias: row.get(1)?,
@@ -196,8 +205,9 @@ impl WorkspaceStorage {
                     key_path: row.get(6)?,
                     identity_agent: row.get(7)?,
                     proxy_jump: row.get(8)?,
+                    forward_agent: row.get::<_, i64>(9)? != 0,
                     environment,
-                    has_saved_secret: row.get::<_, i64>(10)? != 0,
+                    has_saved_secret: row.get::<_, i64>(11)? != 0,
                     extra_read_paths: serde_json::from_str(&read_str).unwrap_or_default(),
                     extra_write_paths: serde_json::from_str(&write_str).unwrap_or_default(),
                 })
@@ -429,6 +439,7 @@ mod tests {
                 key_path: None,
                 identity_agent: Some("~/.1password/agent.sock".into()),
                 proxy_jump: Some("bastion-eu".into()),
+                forward_agent: true,
                 environment: EnvironmentTier::Prod,
                 has_saved_secret: false,
                 extra_read_paths: vec!["/docker-data".into()],
@@ -440,6 +451,7 @@ mod tests {
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].alias, "prod-web");
         assert_eq!(hosts[0].proxy_jump.as_deref(), Some("bastion-eu"));
+        assert!(hosts[0].forward_agent);
         assert_eq!(hosts[0].extra_read_paths, vec!["/docker-data"]);
 
         store

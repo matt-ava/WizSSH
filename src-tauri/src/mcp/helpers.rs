@@ -317,6 +317,7 @@ pub(crate) fn dispatch_open_connect_dialog(
         key_path: profile.key_path.clone(),
         identity_agent: profile.identity_agent.clone(),
         proxy_jump: profile.proxy_jump.clone(),
+        forward_agent: profile.forward_agent,
         environment: profile.environment,
         has_saved_secret: profile.has_saved_secret,
         extra_read_paths: profile.extra_read_paths.clone(),

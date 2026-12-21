@@ -60,6 +60,7 @@ export function ConnectDialog() {
     connectPrefill,
     closeConnectModal,
     sessions,
+    sshHosts,
     setSessions,
     upsertSession,
     setSavedHosts,
@@ -80,6 +81,7 @@ export function ConnectDialog() {
   const [identitiesOnly, setIdentitiesOnly] = useState(false);
   const [passphrase, setPassphrase] = useState("");
   const [proxyJump, setProxyJump] = useState("");
+  const [forwardAgent, setForwardAgent] = useState(false);
   const [env, setEnv] = useState<EnvironmentTier>("dev");
   const [extraReadText, setExtraReadText] = useState("");
   const [extraWriteText, setExtraWriteText] = useState("");
@@ -125,6 +127,7 @@ export function ConnectDialog() {
         key_path: authKind === "key_file" ? keyPath.trim() || null : null,
         identity_agent: identityAgent.trim() || null,
         proxy_jump: proxyJump.trim() || null,
+        forward_agent: forwardAgent,
         environment: env,
         has_saved_secret: Boolean(secretToStore),
         extra_read_paths: parseLines(extraReadText),
@@ -146,6 +149,7 @@ export function ConnectDialog() {
       auth?: AuthMethod;
       environment?: EnvironmentTier;
       proxyJump?: string | null;
+      forwardAgent?: boolean;
       extraReadPaths?: string[];
       extraWritePaths?: string[];
       saveAfter?: boolean;
@@ -205,6 +209,10 @@ export function ConnectDialog() {
           overrides?.proxyJump !== undefined
             ? overrides.proxyJump
             : proxyJump.trim() || null,
+        forwardAgent:
+          overrides?.forwardAgent !== undefined
+            ? overrides.forwardAgent
+            : forwardAgent,
         extraReadPaths: extraRead,
         extraWritePaths: extraWrite,
       });
@@ -273,6 +281,14 @@ export function ConnectDialog() {
             ? "ssh_agent"
             : "key_file");
       const pProxyJump = connectPrefill.proxy_jump ?? "";
+      const sshCfgMatch = sshHosts.find(
+        (h) =>
+          (pAlias && h.alias.toLowerCase() === pAlias.toLowerCase()) ||
+          h.hostname.toLowerCase() === pHostname.toLowerCase()
+      );
+      const pForwardAgent = Boolean(
+        connectPrefill.forward_agent || sshCfgMatch?.forward_agent
+      );
       const rp = connectPrefill.extra_read_paths ?? [];
       const wp = connectPrefill.extra_write_paths ?? [];
 
@@ -287,6 +303,7 @@ export function ConnectDialog() {
       setIdentityAgent(pAgent);
       setIdentitiesOnly(pIdentitiesOnly);
       setProxyJump(pProxyJump);
+      setForwardAgent(pForwardAgent);
       setSaveProfile(!isQuick);
       setSaveSecretKeychain(Boolean(connectPrefill.has_saved_secret));
       setExtraReadText(rp.join("\n"));
@@ -335,6 +352,7 @@ export function ConnectDialog() {
                 auth,
                 environment: pEnv,
                 proxyJump: pProxyJump.trim() || null,
+                forwardAgent: pForwardAgent,
                 extraReadPaths: rp,
                 extraWritePaths: wp,
                 saveAfter: false,
@@ -380,6 +398,7 @@ export function ConnectDialog() {
             auth,
             environment: pEnv,
             proxyJump: pProxyJump.trim() || null,
+            forwardAgent: pForwardAgent,
             extraReadPaths: rp,
             extraWritePaths: wp,
             saveAfter: false,
@@ -400,6 +419,7 @@ export function ConnectDialog() {
       setIdentitiesOnly(false);
       setPassphrase("");
       setProxyJump("");
+      setForwardAgent(false);
       setExtraReadText("");
       setExtraWriteText("");
       setShowAdvancedScope(false);
@@ -662,6 +682,19 @@ export function ConnectDialog() {
               placeholder="bastion-eu or ops@jump.example.com:22"
               className="w-full rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs outline-none focus:border-primary"
             />
+          </label>
+
+          <label className="flex items-center gap-2 text-[11px] text-muted cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={forwardAgent}
+              onChange={(e) => setForwardAgent(e.target.checked)}
+              className="rounded border-border accent-primary"
+            />
+            <span>
+              Forward local SSH Agent (<code>ForwardAgent</code>) — human PTY
+              terminal only (never exposed to AI/MCP)
+            </span>
           </label>
 
           {/* Step 2: AI Access Profile Selection */}

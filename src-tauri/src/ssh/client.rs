@@ -184,6 +184,8 @@ struct ClientHandler {
     known_hosts: Arc<KnownHostsStore>,
     accept_unknown_host_key: bool,
     observed_status: Arc<Mutex<Option<KnownHostStatus>>>,
+    forward_agent: bool,
+    identity_agent: Option<String>,
 }
 
 /// Checks if `server_public_key` is explicitly marked `@revoked` in an OpenSSH `known_hosts` file
@@ -396,6 +398,79 @@ impl Handler for ClientHandler {
         *guard = Some(status);
         Ok(allow)
     }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if !self.forward_agent {
+            let _ = channel.close().await;
+            return Ok(());
+        }
+        let agent_spec = self.identity_agent.clone();
+        tokio::spawn(async move {
+            bridge_forwarded_agent_channel(channel, agent_spec).await;
+        });
+        Ok(())
+    }
+}
+
+/// Bridges a remote `auth-agent@openssh.com` forwarded channel to the user's local SSH agent
+/// (OpenSSH agent / 1Password SSH Agent / custom `IdentityAgent` Unix socket or Windows named pipe).
+async fn bridge_forwarded_agent_channel(
+    channel: russh::Channel<client::Msg>,
+    identity_agent: Option<String>,
+) {
+    let target = match resolve_identity_agent_target(identity_agent.as_deref()) {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!("SSH agent forwarding rejected by IdentityAgent config: {e}");
+            let _ = channel.close().await;
+            return;
+        }
+    };
+    let mut ssh_stream = channel.into_stream();
+
+    #[cfg(unix)]
+    {
+        let Some(sock_path) = target else {
+            tracing::warn!("SSH agent forwarding: no SSH_AUTH_SOCK / IdentityAgent socket found");
+            return;
+        };
+        match tokio::net::UnixStream::connect(&sock_path).await {
+            Ok(mut agent_stream) => {
+                let _ = tokio::io::copy_bidirectional(&mut ssh_stream, &mut agent_stream).await;
+            }
+            Err(e) => {
+                tracing::warn!("SSH agent forwarding failed connecting to {sock_path}: {e}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let pipe_name = target.unwrap_or_else(|| r"\\.\pipe\openssh-ssh-agent".to_string());
+        let mut agent_pipe = None;
+        for attempt in 0..8 {
+            match tokio::net::windows::named_pipe::ClientOptions::new().open(&pipe_name) {
+                Ok(p) => {
+                    agent_pipe = Some(p);
+                    break;
+                }
+                Err(e) if e.raw_os_error() == Some(231) && attempt < 7 => {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+                Err(e) => {
+                    tracing::warn!("SSH agent forwarding failed opening pipe {pipe_name}: {e}");
+                    break;
+                }
+            }
+        }
+        if let Some(mut pipe) = agent_pipe {
+            let _ = tokio::io::copy_bidirectional(&mut ssh_stream, &mut pipe).await;
+        }
+    }
 }
 
 /// Live multiplexed SSH + SFTP connection over a single `russh` TCP session.
@@ -404,6 +479,7 @@ pub struct SshClient {
     _jump_handles: Vec<Handle<ClientHandler>>,
     sftp: Arc<SftpSession>,
     pub sftp_only: bool,
+    pub forward_agent: bool,
     pub initial_cwd: String,
 }
 
@@ -637,6 +713,30 @@ impl SshClient {
         accept_unknown_host_key: bool,
         proxy_jump: Option<&str>,
     ) -> SshResult<Self> {
+        Self::connect_with_full_options(
+            host,
+            port,
+            user,
+            auth,
+            known_hosts,
+            accept_unknown_host_key,
+            proxy_jump,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect_with_full_options(
+        host: &str,
+        port: u16,
+        user: &str,
+        auth: &AuthMethod,
+        known_hosts: Arc<KnownHostsStore>,
+        accept_unknown_host_key: bool,
+        proxy_jump: Option<&str>,
+        forward_agent: bool,
+    ) -> SshResult<Self> {
         // Keep healthy idle/background sessions alive across NATs/firewalls via SSH keepalives
         // (no hard inactivity_timeout kill), while detecting dead peers within ~60s (3 x 20s).
         let config = Arc::new(client::Config {
@@ -646,12 +746,24 @@ impl SshClient {
             ..Default::default()
         });
 
-        let make_handler = |h: &str, p: u16, obs: Arc<Mutex<Option<KnownHostStatus>>>| ClientHandler {
+        let target_identity_agent = match auth {
+            AuthMethod::KeyFile { identity_agent, .. }
+            | AuthMethod::SshAgent { identity_agent, .. } => identity_agent.clone(),
+            AuthMethod::Password { .. } => None,
+        };
+
+        let make_handler = |h: &str,
+                            p: u16,
+                            obs: Arc<Mutex<Option<KnownHostStatus>>>,
+                            fwd_agent: bool,
+                            id_agent: Option<String>| ClientHandler {
             host: h.to_string(),
             port: p,
             known_hosts: known_hosts.clone(),
             accept_unknown_host_key,
             observed_status: obs,
+            forward_agent: fwd_agent,
+            identity_agent: id_agent,
         };
 
         let mut jump_handles: Vec<Handle<ClientHandler>> = Vec::new();
@@ -671,7 +783,7 @@ impl SshClient {
                 let (jh, jp, ju, jkey) =
                     crate::ssh::config::parse_jump_hop(hop_spec, &ssh_configs, user);
                 let obs = Arc::new(Mutex::new(None));
-                let handler = make_handler(&jh, jp, obs.clone());
+                let handler = make_handler(&jh, jp, obs.clone(), false, None);
 
                 let mut j_handle = if idx == 0 {
                     tokio::time::timeout(
@@ -712,7 +824,13 @@ impl SshClient {
         }
 
         let observed_status = Arc::new(Mutex::new(None));
-        let handler = make_handler(host, port, observed_status.clone());
+        let handler = make_handler(
+            host,
+            port,
+            observed_status.clone(),
+            forward_agent,
+            target_identity_agent,
+        );
 
         let connect_res = if let Some(last_jump) = jump_handles.last() {
             let channel = last_jump
@@ -788,6 +906,7 @@ impl SshClient {
             _jump_handles: jump_handles,
             sftp: Arc::new(sftp),
             sftp_only,
+            forward_agent,
             initial_cwd,
         })
     }
@@ -2152,6 +2271,12 @@ echo "UP=$UP"
             .request_pty(false, "xterm-256color", cols, rows, 0, 0, &[])
             .await
             .map_err(|e| SshError::Exec(format!("failed to request pty: {e}")))?;
+        if self.forward_agent {
+            // Request OpenSSH agent forwarding (`auth-agent-req@openssh.com`) on the interactive
+            // human PTY channel ONLY (never on AI/MCP `exec` channels). Ignore refusal gracefully
+            // if the remote sshd disables AllowAgentForwarding.
+            let _ = channel.agent_forward(false).await;
+        }
         channel
             .request_shell(false)
             .await

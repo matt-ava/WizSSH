@@ -543,9 +543,17 @@ pub(crate) async fn handle_connect_saved_host(
     };
 
     emit_connect_pulse("executing", "Connecting saved host");
+    let resolved_forward_agent = profile.forward_agent
+        || crate::ssh::config::load_user_ssh_config()
+            .into_iter()
+            .find(|h| {
+                h.alias.eq_ignore_ascii_case(&profile.alias)
+                    || h.hostname.eq_ignore_ascii_case(&profile.hostname)
+            })
+            .is_some_and(|h| h.forward_agent);
     match ctx
         .sessions
-        .connect_with_jump(
+        .connect_with_full_options(
             profile.alias.clone(),
             profile.hostname.clone(),
             profile.port,
@@ -554,6 +562,7 @@ pub(crate) async fn handle_connect_saved_host(
             profile.environment,
             false, // NEVER auto-accept unknown host keys from MCP
             profile.proxy_jump.clone(),
+            resolved_forward_agent,
         )
         .await
     {

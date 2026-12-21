@@ -358,6 +358,7 @@ export function App() {
         identity_file: ev.key_path,
         identity_agent: ev.identity_agent ?? null,
         proxy_jump: ev.proxy_jump,
+        forward_agent: Boolean(ev.forward_agent),
         has_saved_secret: ev.has_saved_secret,
         extra_read_paths: ev.extra_read_paths,
         extra_write_paths: ev.extra_write_paths,
@@ -1271,6 +1272,9 @@ export function App() {
                         savedMatch?.proxy_jump ??
                         activeSession.proxy_jump ??
                         null,
+                      forward_agent: Boolean(
+                        savedMatch?.forward_agent ?? activeSession.forward_agent
+                      ),
                       inferred_env: savedMatch?.environment ?? baseEnv,
                       auth_kind: savedMatch?.auth_kind,
                       has_saved_secret: savedMatch?.has_saved_secret ?? false,
@@ -1542,6 +1546,7 @@ export function App() {
                           identity_file: host.key_path,
                           identity_agent: host.identity_agent ?? null,
                           proxy_jump: host.proxy_jump ?? null,
+                          forward_agent: Boolean(host.forward_agent),
                           inferred_env: host.environment,
                           auth_kind: host.auth_kind,
                           has_saved_secret: host.has_saved_secret,
@@ -1598,6 +1603,7 @@ export function App() {
                             identity_file: host.key_path,
                             identity_agent: host.identity_agent ?? null,
                             proxy_jump: host.proxy_jump ?? null,
+                            forward_agent: Boolean(host.forward_agent),
                             inferred_env: host.environment,
                             auth_kind: host.auth_kind,
                             has_saved_secret: host.has_saved_secret,
