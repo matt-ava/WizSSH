@@ -694,6 +694,46 @@ async fn integration_ssh_sftp_sudo_and_mcp_against_docker() {
         .unwrap()
         .contains("Break-Glass"));
 
+    // 7f2. Writing in `/home/dev/...` on PROD succeeds (via HITL Diff) once Break-Glass is active
+    {
+        let live_ubuntu = sessions.get(&ubuntu_sess.session_id).await.unwrap();
+        live_ubuntu.break_glass.write().await.activate(15);
+        let _ = approval_channel.take_captured();
+        let (_, bg_home_write) = mcp_post(
+            mcp_info.port,
+            &token,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 61,
+                "method": "tools/call",
+                "params": {
+                    "name": "propose_file_edit",
+                    "arguments": {
+                        "session_id": ubuntu_sess.session_id,
+                        "path": "/home/dev/bg_test.txt",
+                        "new_content": "break-glass home write ok\n",
+                        "reason": "verify PROD Break-Glass allows HITL write in /home"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(
+            bg_home_write["result"]["isError"], false,
+            "expected PROD Break-Glass write in /home to succeed: {bg_home_write:?}"
+        );
+        assert_eq!(
+            approval_channel.take_captured().len(),
+            1,
+            "PROD Break-Glass write must still require HITL approval"
+        );
+        let _ = live_ubuntu
+            .client
+            .remove("/home/dev/bg_test.txt", false, false, None)
+            .await;
+        live_ubuntu.break_glass.write().await.revoke();
+    }
+
     // 7g. MCP Upgrade: `tools/list` exposes Tool Annotations and `get_workspace_context` works without `session_id`
     let (_, tools_list_resp) = mcp_post(
         mcp_info.port,

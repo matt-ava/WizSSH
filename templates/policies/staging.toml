@@ -9,8 +9,8 @@ require_diff_on_write = true
 auto_snapshot_on_write = true
 
 [paths]
-read_paths = ["/etc/nginx/**", "/var/log/**", "/opt/**", "/srv/**", "/var/www/**"]
-write_paths = ["/etc/nginx/sites-available/**", "/opt/**", "/srv/**"]
+read_paths = ["/etc/nginx/**", "/var/log/**", "/opt/**", "/srv/**", "/var/www/**", "/home/**"]
+write_paths = ["/home/**", "/opt/**", "/srv/**", "/var/www/**", "/etc/nginx/**", "/tmp/**"]
 deny_paths = [
     "**/.env",
     "**/.env.*",

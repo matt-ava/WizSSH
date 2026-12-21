@@ -571,7 +571,19 @@ mod tests {
             PathAccessVerdict::ReadWrite
         );
         assert_eq!(
-            evaluate_path_access(&prod, "/home/dev/random.txt", true).unwrap(),
+            evaluate_path_access(&prod, "/home/dev/notes.txt", false).unwrap(),
+            PathAccessVerdict::ReadOnly
+        );
+        assert_eq!(
+            evaluate_path_access(&prod, "/home/dev/notes.txt", true).unwrap(),
+            PathAccessVerdict::ReadWrite
+        );
+        assert_eq!(
+            evaluate_path_access(&prod, "/home/dev/.env", true).unwrap(),
+            PathAccessVerdict::SecretBlocked
+        );
+        assert_eq!(
+            evaluate_path_access(&prod, "/etc/passwd", true).unwrap(),
             PathAccessVerdict::OutOfScope
         );
     }

@@ -708,7 +708,10 @@ pub(crate) async fn dispatch_file_tool(name: &str, call: SessionToolCall<'_>) ->
                 }
                 _ => {
                     return tool_text(
-                        format!("Write denied: `{raw_path}` (resolved `{real_path}`) is not in write_paths for profile `{}`.", profile.id),
+                        format!(
+                            "Write denied: `{raw_path}` (resolved `{real_path}`) is outside `write_paths` for profile `{}` (allowed: {:?}). Add this folder in Edit Host -> Folder Overrides or Policy Editor.",
+                            profile.id, profile.paths.write_paths
+                        ),
                         true,
                     );
                 }

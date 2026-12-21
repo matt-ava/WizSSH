@@ -35,12 +35,18 @@ pub(crate) async fn handle_get_workspace_context(ctx: &McpContext, args: &Value)
         .filter(|s| s.environment != EnvironmentTier::Locked)
     {
         let bg_active = s.break_glass_remaining_secs.is_some();
-        let can_write_now = match ctx.policies.get_profile(&s.policy_id).await {
-            Ok(p) => {
-                p.mcp_visible
-                    && (p.allow_ai_writes || (p.require_break_glass_for_writes && bg_active))
+        let (can_write_now, sess_write_paths) = match ctx.policies.get_profile(&s.policy_id).await {
+            Ok(base_p) => {
+                let p = with_host_path_overrides(
+                    base_p,
+                    &s.extra_read_paths,
+                    &s.extra_write_paths,
+                );
+                let writable = p.mcp_visible
+                    && (p.allow_ai_writes || (p.require_break_glass_for_writes && bg_active));
+                (writable, p.paths.write_paths)
             }
-            Err(_) => false,
+            Err(_) => (false, Vec::new()),
         };
         visible_sessions.push(json!({
             "session_id": s.session_id,
@@ -49,6 +55,7 @@ pub(crate) async fn handle_get_workspace_context(ctx: &McpContext, args: &Value)
             "policy_id": s.policy_id,
             "read_only": !can_write_now,
             "can_write_now": can_write_now,
+            "write_paths": sess_write_paths,
             "sftp_only": s.sftp_only,
             "disconnected": s.disconnected,
             "cwd": s.cwd,
