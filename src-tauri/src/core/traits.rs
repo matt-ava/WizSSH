@@ -26,6 +26,7 @@ pub trait PolicyProvider: Send + Sync {
     async fn list_profiles(&self) -> CoreResult<Vec<PolicyProfile>>;
     async fn get_profile(&self, id: &str) -> CoreResult<PolicyProfile>;
     async fn save_profile(&self, profile: PolicyProfile) -> CoreResult<()>;
+    async fn reset_profile(&self, id: &str) -> CoreResult<PolicyProfile>;
 }
 
 /// Open-Core boundary #2: records human and AI actions into an audit trail.

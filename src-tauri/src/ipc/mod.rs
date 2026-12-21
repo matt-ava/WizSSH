@@ -33,7 +33,7 @@ use crate::monitor::{
     SystemHealthReport,
 };
 use crate::policy::{
-    builtin_preset_by_id, evaluate_path_access, evaluate_paths_batch as eval_batch,
+    evaluate_path_access, evaluate_paths_batch as eval_batch,
     export_policy_bundle_text, parse_and_validate_policy_bundle, with_host_path_overrides,
     PolicyImportSummary,
 };
@@ -378,13 +378,11 @@ pub async fn reset_policy_profile(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<PolicyProfile, String> {
-    let default_profile = builtin_preset_by_id(&id).map_err(|e| e.to_string())?;
     state
         .policy_provider
-        .save_profile(default_profile.clone())
+        .reset_profile(&id)
         .await
-        .map_err(|e| e.to_string())?;
-    Ok(default_profile)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

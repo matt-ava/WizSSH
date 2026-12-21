@@ -137,6 +137,8 @@ impl LocalPolicyProvider {
             .get("dev")
             .map(|p| p.commands.fast_auto_approve_allow.clone())
             .unwrap_or_default();
+        let default_prod_paths = map.get("prod").map(|p| p.paths.clone());
+        let default_staging_paths = map.get("staging").map(|p| p.paths.clone());
 
         // Overlay user-customized TOML policy files if present
         if let Some(dir) = &config_dir {
@@ -156,6 +158,40 @@ impl LocalPolicyProvider {
                                         default_dev_fast_allow.clone();
                                 } else if profile.environment != EnvironmentTier::Dev {
                                     profile.commands.fast_auto_approve_allow.clear();
+                                }
+                                // Upgrade unmodified legacy pre-v0.3.1 `prod.toml` / `staging.toml` snapshots
+                                // that only carried the old single-folder nginx write_paths default.
+                                if profile.id == "prod"
+                                    && profile.paths.write_paths
+                                        == ["/etc/nginx/sites-available/**"]
+                                    && profile.paths.read_paths
+                                        == [
+                                            "/etc/nginx/**",
+                                            "/var/log/nginx/**",
+                                            "/var/log/syslog",
+                                            "/opt/**",
+                                        ]
+                                {
+                                    if let Some(dp) = &default_prod_paths {
+                                        profile.paths.read_paths = dp.read_paths.clone();
+                                        profile.paths.write_paths = dp.write_paths.clone();
+                                    }
+                                } else if profile.id == "staging"
+                                    && profile.paths.write_paths
+                                        == ["/etc/nginx/sites-available/**", "/opt/**", "/srv/**"]
+                                    && profile.paths.read_paths
+                                        == [
+                                            "/etc/nginx/**",
+                                            "/var/log/**",
+                                            "/opt/**",
+                                            "/srv/**",
+                                            "/var/www/**",
+                                        ]
+                                {
+                                    if let Some(sp) = &default_staging_paths {
+                                        profile.paths.read_paths = sp.read_paths.clone();
+                                        profile.paths.write_paths = sp.write_paths.clone();
+                                    }
                                 }
                                 map.insert(profile.id.clone(), profile);
                             }
@@ -255,6 +291,27 @@ impl PolicyProvider for LocalPolicyProvider {
             .map_err(|e| CoreError::Storage(e.to_string()))?;
         guard.insert(profile.id.clone(), profile);
         Ok(())
+    }
+
+    async fn reset_profile(&self, id: &str) -> CoreResult<PolicyProfile> {
+        let default_profile = builtin_preset_by_id(id)?;
+        if let Some(dir) = &self.config_dir {
+            let safe_id: String = default_profile
+                .id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            let path = dir.join(format!("{safe_id}.toml"));
+            if path.exists() {
+                let _ = fs::remove_file(&path);
+            }
+        }
+        let mut guard = self
+            .profiles
+            .write()
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        guard.insert(default_profile.id.clone(), default_profile.clone());
+        Ok(default_profile)
     }
 }
 
@@ -788,6 +845,37 @@ mod tests {
             .commands
             .fast_auto_approve_allow
             .is_empty());
+
+        // Legacy unmodified prod.toml upgrades default write_paths, while reset deletes override file
+        let legacy_prod = r#"
+id = "prod"
+name = "Production (Safe)"
+environment = "prod"
+description = "Legacy prod"
+mcp_visible = true
+allow_ai_writes = false
+require_break_glass_for_writes = true
+require_diff_on_write = true
+auto_snapshot_on_write = true
+
+[paths]
+read_paths = ["/etc/nginx/**", "/var/log/nginx/**", "/var/log/syslog", "/opt/**"]
+write_paths = ["/etc/nginx/sites-available/**"]
+deny_paths = ["**/.env"]
+
+[commands]
+auto_allow = ["ls"]
+require_hitl = ["sudo"]
+hard_block = ["rm -rf"]
+"#;
+        std::fs::write(dir.join("prod.toml"), legacy_prod).unwrap();
+        let upgraded = LocalPolicyProvider::load_from_dir(Some(dir.clone())).unwrap();
+        let prod_upgraded = upgraded.get_profile("prod").await.unwrap();
+        assert!(prod_upgraded.paths.write_paths.iter().any(|p| p == "/home/**"));
+
+        let reset = upgraded.reset_profile("prod").await.unwrap();
+        assert!(reset.paths.write_paths.iter().any(|p| p == "/home/**"));
+        assert!(!dir.join("prod.toml").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
