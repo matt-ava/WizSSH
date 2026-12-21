@@ -4,6 +4,17 @@ All notable changes to **WizSSH** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-21
+
+### Added
+- **SSH `ProxyCommand` Support** (`cloudflared access ssh`, AWS SSM `aws ssm start-session`, custom bastion relays): parses `ProxyCommand` from `~/.ssh/config` (preserving quotes and `ProxyCommand none` first-match-wins), persists per host in *Connect / Edit Host*, expands `%h`/`%p`/`%r`/`%n`/`%%` with strict CVE-2023-51385 anti-injection validation, enriches GUI `PATH` on macOS/Linux/Windows without login-shell stdout pollution, captures `stderr` diagnostics on handshake failures, and guarantees child process cleanup on disconnect or error.
+- **Human-Only SSH Agent Forwarding (`ForwardAgent`)**: forwards the local SSH agent (`\\.\pipe\openssh-ssh-agent` on Windows, `SSH_AUTH_SOCK` / `IdentityAgent` Unix socket on macOS/Linux) exclusively to interactive **human PTY terminal** channels so `git pull` / `git fetch` works inside WizSSH just like native OpenSSH — while **never** exposing agent forwarding to AI/MCP `exec` channels or intermediate `ProxyJump` hops. Auto-detected from `~/.ssh/config` and configurable per host.
+- **3-Scope `OPEN` Fast Auto-Approve (`Files only` / `Safe Cmds` / `Full Dev`)**: added explicit opt-in **`Full Dev`** mode on `OPEN` (`dev`) sessions for frictionless debugging (`docker exec`, `curl`, scripts, globs) while keeping **Secret Shield**, `hard_block`, `sudo`, per-call `env` HITL, and pre-write snapshots strictly enforced.
+
+### Fixed
+- **Auto-Approve Friction & Top Bar ↔ HITL Modal Alignment**: fixed `HitlApprovalModal` silently resetting command requests to `files_only` (downgrading active sessions), made scope toggles in the top bar apply immediately when active, recognized harmless `2>&1` / `2>/dev/null` stderr redirections and `cd` chains in the command guard, added a HITL bypass explanation banner with 1-click **Approve & Allow** and **Approve & Full Dev (Session)** shortcuts, and unified labels/controls across top bar and modal.
+- **`STRICT` (`prod`) Break-Glass Writes & Stale Policy Override**: expanded default `STRICT` and `SCOPED` `write_paths` to cover standard server directories (`/home/**`, `/opt/**`, `/srv/**`, `/var/www/**`, `/etc/nginx/**`, `/tmp/**`) so Break-Glass unlocks HITL Diff writes outside nginx; auto-upgraded unmodified legacy `prod.toml`/`staging.toml` snapshots on disk; updated **Reset to Default** to remove the stale override TOML file rather than freezing old defaults.
+
 ## [0.3.0] - 2026-12-20
 
 ### Security
