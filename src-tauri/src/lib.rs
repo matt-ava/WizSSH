@@ -23,7 +23,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use audit::SqliteAuditSink;
 use ipc::{
-    add_bookmark, cancel_transfer, check_session_health, delete_command_snippet, delete_saved_host,
+    add_bookmark, add_fast_auto_approve_rule, cancel_transfer, check_session_health, delete_command_snippet, delete_saved_host,
     docker_container_action, docker_container_logs, docker_get_overview, evaluate_path_preview,
     evaluate_path_with_profile, evaluate_paths_batch, export_audit_filtered, export_audit_script,
     export_policy_bundle, forget_known_host, get_app_info, get_context_actions, get_mcp_info,
@@ -257,6 +257,7 @@ pub fn run() {
             set_session_environment,
             toggle_break_glass,
             set_auto_approve,
+            add_fast_auto_approve_rule,
             set_sudo_password,
             revoke_sudo,
             update_active_context,

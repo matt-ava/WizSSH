@@ -4,13 +4,17 @@ import {
   ChevronDown,
   Edit3,
   FileDiff,
+  Info,
+  PlusCircle,
   ShieldAlert,
+  SlidersHorizontal,
   Terminal,
   X,
   Zap,
 } from "lucide-react";
 
 import {
+  addFastAutoApproveRule,
   type AutoApproveScope,
   resolveHitlApproval,
   setAutoApprove,
@@ -22,8 +26,19 @@ import { ENV_STYLES } from "@/components/shared/envStyles";
 const HITL_TIMEOUT_SECS = 300;
 
 export function HitlApprovalModal() {
-  const { hitlQueue, shiftHitlRequest, updateSession } = useWorkspaceStore();
+  const {
+    hitlQueue,
+    sessions,
+    presets,
+    setPresets,
+    setShowPolicyModal,
+    shiftHitlRequest,
+    updateSession,
+  } = useWorkspaceStore();
   const active = hitlQueue[0] ?? null;
+  const activeSession = active
+    ? sessions.find((s) => s.session_id === active.request.session_id) ?? null
+    : null;
 
   const [rejectReason, setRejectReason] = useState("");
   const [editing, setEditing] = useState(false);
@@ -40,12 +55,22 @@ export function HitlApprovalModal() {
     setEditing(false);
     setShowAutoMenu(false);
     setBusyAuto(false);
+    const liveSess =
+      useWorkspaceStore
+        .getState()
+        .sessions.find((s) => s.session_id === active.request.session_id) ?? null;
     if (active.request.payload.kind === "command_exec") {
       setEditedText(active.request.payload.command);
-      setAutoScope("files_only");
+      // On a command prompt, default to `files_and_commands` (never downgrade an already-active `files_and_commands` session!)
+      setAutoScope("files_and_commands");
     } else {
       setEditedText(active.request.payload.proposed_content);
-      setAutoScope("files_only");
+      // Preserve `files_and_commands` if already active on the session; otherwise default to `files_only`
+      setAutoScope(
+        liveSess?.auto_approve_active && liveSess.auto_approve_scope
+          ? liveSess.auto_approve_scope
+          : "files_only"
+      );
     }
 
     const computeRemaining = () => {
@@ -114,6 +139,44 @@ export function HitlApprovalModal() {
     [active, autoScope, busyAuto, editing, editedText, shiftHitlRequest, updateSession]
   );
 
+  const handleTurnOffAuto = useCallback(async () => {
+    if (!active || busyAuto) return;
+    setBusyAuto(true);
+    try {
+      const updated = await setAutoApprove(active.request.session_id, false);
+      updateSession(updated);
+    } catch {
+      // ignore
+    } finally {
+      setShowAutoMenu(false);
+      setBusyAuto(false);
+    }
+  }, [active, busyAuto, updateSession]);
+
+  const handleApproveAndAllowRule = useCallback(
+    async (rule: string) => {
+      if (!active || busyAuto) return;
+      setBusyAuto(true);
+      try {
+        const updatedProfile = await addFastAutoApproveRule(rule);
+        setPresets(
+          presets.map((p) => (p.id === updatedProfile.id ? updatedProfile : p))
+        );
+      } catch {
+        // Still honor approval if saving rule fails
+      }
+      await resolveHitlApproval(
+        active.request.id,
+        editing
+          ? { status: "approved_with_edits", modified_value: editedText }
+          : { status: "approved" }
+      );
+      setBusyAuto(false);
+      shiftHitlRequest(active.request.id);
+    },
+    [active, busyAuto, editing, editedText, presets, setPresets, shiftHitlRequest]
+  );
+
   const handleReject = useCallback(async () => {
     if (!active) return;
     await resolveHitlApproval(active.request.id, {
@@ -126,6 +189,7 @@ export function HitlApprovalModal() {
   useEffect(() => {
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
+      if (useWorkspaceStore.getState().showPolicyModal) return;
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         e.preventDefault();
         void handleApprove();
@@ -144,17 +208,19 @@ export function HitlApprovalModal() {
 
   const { request, diff } = active;
   const envStyle = ENV_STYLES[request.environment];
+  const sessionAutoActive = Boolean(activeSession?.auto_approve_active);
+  const sessionAutoScope = activeSession?.auto_approve_scope ?? null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[2px] p-4">
       <div
         className={cn(
-          "flex max-h-[85vh] w-full max-w-3xl flex-col rounded-lg border bg-surface shadow-2xl overflow-hidden",
+          "flex max-h-[85vh] w-full max-w-3xl flex-col rounded-lg border bg-surface shadow-2xl",
           envStyle.ring
         )}
       >
         {/* Top Colored Risk Banner */}
-        <div className={cn("h-1 w-full", envStyle.glow)} />
+        <div className={cn("h-1 w-full rounded-t-lg", envStyle.glow)} />
         <div
           className={cn(
             "flex items-center justify-between border-b px-4 py-3",
@@ -226,6 +292,51 @@ export function HitlApprovalModal() {
                 <pre className="rounded-md border bg-background p-3 font-mono text-xs text-amber-300 overflow-x-auto">
                   {request.payload.command}
                 </pre>
+              )}
+              {request.payload.auto_approve_bypass_reason && (
+                <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-start gap-2 text-[11px] text-amber-200">
+                    <Info className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong className="text-amber-300">
+                        Auto-Approve (Files + Cmds) is ON
+                      </strong>{" "}
+                      — confirmation required:{" "}
+                      <code className="text-amber-100">
+                        {request.payload.auto_approve_bypass_reason}
+                      </code>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {request.payload.suggested_allow_rule && (
+                      <button
+                        type="button"
+                        disabled={busyAuto}
+                        onClick={() =>
+                          void handleApproveAndAllowRule(
+                            request.payload.kind === "command_exec" &&
+                              request.payload.suggested_allow_rule
+                              ? request.payload.suggested_allow_rule
+                              : ""
+                          )
+                        }
+                        className="flex items-center gap-1 rounded border border-emerald-500/50 bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25 cursor-pointer disabled:opacity-50"
+                        title={`Add "${request.payload.suggested_allow_rule}" to OPEN fast_auto_approve_allow and approve this command`}
+                      >
+                        <PlusCircle className="h-3 w-3" />
+                        Approve &amp; Allow{" "}
+                        <code>{request.payload.suggested_allow_rule}</code>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowPolicyModal(true, "dev")}
+                      className="rounded border border-amber-500/40 bg-background/60 px-2 py-1 text-[10.5px] text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                    >
+                      Edit Allowlist…
+                    </button>
+                  </div>
+                </div>
               )}
               {request.payload.env && request.payload.env.length > 0 && (
                 <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-1.5">
@@ -313,21 +424,21 @@ export function HitlApprovalModal() {
         </div>
 
         {/* Footer Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t bg-surface-elevated/40 px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-b-lg border-t bg-surface-elevated/40 px-4 py-2.5">
           <button
             type="button"
             onClick={() => void handleReject()}
-            className="flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+            className="h-8 flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-medium text-rose-400 hover:bg-rose-500/20 cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
             Reject (Esc)
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setEditing(!editing)}
-              className="flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs text-muted hover:text-foreground cursor-pointer"
+              className="h-8 flex items-center gap-1.5 rounded-md border px-3 text-xs text-muted hover:text-foreground cursor-pointer"
             >
               <Edit3 className="h-3.5 w-3.5" />
               {editing ? "Back to Diff" : "Edit"}
@@ -339,74 +450,131 @@ export function HitlApprovalModal() {
                   type="button"
                   disabled={busyAuto}
                   onClick={() => setShowAutoMenu((v) => !v)}
-                  title="Approve this request and enable OPEN Fast Auto-Approve for subsequent requests (Secret Shield, hard_block, sudo & snapshots stay enforced)"
-                  className="flex items-center gap-1.5 rounded-md border border-amber-500/50 bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/25 cursor-pointer disabled:opacity-50"
+                  title="Configure OPEN Fast Auto-Approve (synced with the top bar Auto-Approve control; commands use fast_auto_approve_allow)"
+                  className={cn(
+                    "h-8 flex items-center gap-1.5 rounded-md border px-3 text-xs font-medium cursor-pointer disabled:opacity-50 transition-colors",
+                    sessionAutoActive
+                      ? "border-amber-500/60 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                      : "border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                  )}
                 >
                   <Zap className="h-3.5 w-3.5" />
-                  <span>Approve &amp; Auto</span>
+                  <span>
+                    {sessionAutoActive
+                      ? sessionAutoScope === "files_and_commands"
+                        ? "AUTO: FILES + CMDS"
+                        : request.payload.kind === "command_exec"
+                          ? "AUTO: FILES → +CMDS"
+                          : "AUTO: FILES"
+                      : "Approve & Auto"}
+                  </span>
                   <ChevronDown className="h-3 w-3 opacity-75" />
                 </button>
 
                 {showAutoMenu && (
-                  <div className="absolute bottom-full right-0 z-50 mb-1.5 w-64 rounded-lg border bg-surface p-3 shadow-2xl space-y-2.5 text-xs">
-                    <div className="font-semibold text-foreground flex items-center gap-1.5">
-                      <Zap className="h-3.5 w-3.5 text-amber-400" />
-                      Approve &amp; Auto-Approve (OPEN)
-                    </div>
-                    <div className="grid grid-cols-2 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setAutoScope("files_only")}
-                        className={cn(
-                          "rounded border px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors",
-                          autoScope === "files_only"
-                            ? "border-primary bg-primary/15 text-primary"
-                            : "border-border bg-background text-muted hover:text-foreground"
-                        )}
-                      >
-                        Files only
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setAutoScope("files_and_commands")}
-                        className={cn(
-                          "rounded border px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors",
-                          autoScope === "files_and_commands"
-                            ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
-                            : "border-border bg-background text-muted hover:text-foreground"
-                        )}
-                      >
-                        Files + Cmds
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-4 gap-1">
-                      {(
-                        [
-                          { label: "15m", mins: 15 },
-                          { label: "30m", mins: 30 },
-                          { label: "1h", mins: 60 },
-                          { label: "Session", mins: null },
-                        ] as const
-                      ).map((opt) => (
+                  <div className="absolute bottom-full right-0 z-50 mb-1.5 w-72 rounded-lg border bg-surface p-3 shadow-2xl space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-foreground flex items-center gap-1.5">
+                        <Zap className="h-3.5 w-3.5 text-amber-400" />
+                        OPEN Fast Auto-Approve
+                      </span>
+                      {sessionAutoActive && (
                         <button
-                          key={opt.label}
                           type="button"
                           disabled={busyAuto}
-                          onClick={() => void handleApproveAndAuto(opt.mins)}
-                          className="rounded border border-border bg-background px-1.5 py-1 font-mono text-[11px] text-foreground hover:border-amber-500/60 hover:bg-amber-500/15 cursor-pointer transition-colors disabled:opacity-50"
+                          onClick={() => void handleTurnOffAuto()}
+                          className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-400 hover:bg-rose-500/25 cursor-pointer"
                         >
-                          {opt.label}
+                          Turn OFF
                         </button>
-                      ))}
+                      )}
                     </div>
+
+                    <div className="space-y-1">
+                      <span className="block text-[10px] font-medium uppercase tracking-wider text-muted">
+                        Scope
+                      </span>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setAutoScope("files_only")}
+                          className={cn(
+                            "rounded border px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors",
+                            autoScope === "files_only"
+                              ? "border-primary bg-primary/15 text-primary"
+                              : "border-border bg-background text-muted hover:text-foreground"
+                          )}
+                        >
+                          Files only
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAutoScope("files_and_commands")}
+                          className={cn(
+                            "rounded border px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors",
+                            autoScope === "files_and_commands"
+                              ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
+                              : "border-border bg-background text-muted hover:text-foreground"
+                          )}
+                        >
+                          Files + Cmds
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="block text-[10px] font-medium uppercase tracking-wider text-muted">
+                        Approve now &amp; set duration
+                      </span>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            { label: "15m", mins: 15 },
+                            { label: "30m", mins: 30 },
+                            { label: "1h", mins: 60 },
+                            { label: "Session", mins: null },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            disabled={busyAuto}
+                            onClick={() => void handleApproveAndAuto(opt.mins)}
+                            className={cn(
+                              "rounded border px-1.5 py-1 font-mono text-[11px] cursor-pointer transition-colors disabled:opacity-50",
+                              sessionAutoActive &&
+                                opt.mins === null &&
+                                !activeSession?.auto_approve_expires_at
+                                ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
+                                : "border-border bg-background text-foreground hover:border-amber-500/60 hover:bg-amber-500/15"
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     <p className="text-[10px] leading-snug text-muted">
-                      Approves now and auto-approves follow-up{" "}
-                      {autoScope === "files_and_commands"
-                        ? "writes & commands"
-                        : "file writes"}
-                      . Secret Shield, <code>hard_block</code>, <code>sudo</code>{" "}
-                      &amp; snapshots stay enforced.
+                      Commands follow the OPEN allowlist (
+                      <code>fast_auto_approve_allow</code>). Secret Shield,{" "}
+                      <code>hard_block</code>, <code>sudo</code>,{" "}
+                      <code>env</code> &amp; snapshots always stay enforced.
                     </p>
+
+                    <div className="border-t pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAutoMenu(false);
+                          setShowPolicyModal(true, "dev");
+                        }}
+                        className="w-full flex items-center justify-between rounded border border-border bg-background px-2 py-1 text-[10.5px] text-muted hover:text-foreground cursor-pointer"
+                      >
+                        <span>OPEN defaults &amp; command allowlist…</span>
+                        <SlidersHorizontal className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -415,7 +583,7 @@ export function HitlApprovalModal() {
             <button
               type="button"
               onClick={() => void handleApprove()}
-              className="flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+              className="h-8 flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-500 cursor-pointer"
             >
               <Check className="h-3.5 w-3.5" />
               {editing ? "Approve Edited (Ctrl+Enter)" : "Approve (Ctrl+Enter)"}

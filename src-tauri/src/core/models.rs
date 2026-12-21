@@ -120,6 +120,14 @@ pub enum ApprovalPayload {
         risk: CommandRiskTier,
         #[serde(default)]
         env: Vec<(String, String)>,
+        /// Set when OPEN Fast Auto-Approve (Files + Cmds) is active on the session,
+        /// explaining why this specific command still required HITL confirmation.
+        #[serde(default)]
+        auto_approve_bypass_reason: Option<String>,
+        /// Optional concise prefix rule (e.g. `helm status`) the operator can add
+        /// to `OPEN`'s `fast_auto_approve_allow` in 1 click when eligible.
+        #[serde(default)]
+        suggested_allow_rule: Option<String>,
     },
 }
 

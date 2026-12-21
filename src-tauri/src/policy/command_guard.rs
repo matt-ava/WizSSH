@@ -124,6 +124,34 @@ fn tokenize_and_inspect(
         }
 
         if !in_single && !in_double {
+            // Recognize standalone harmless stderr redirections (`2>&1` and `2>/dev/null`)
+            // so everyday commands like `cargo test 2>&1 | tail -n 20` are not misclassified
+            // as file output redirections or background jobs (`&`).
+            if !in_token && c == '2' {
+                let remaining = &chars[i..];
+                let matches_delim = |len: usize| {
+                    remaining.get(len).is_none_or(|next| {
+                        matches!(next, ' ' | '\t' | ';' | '|' | '&' | '\n' | '\r' | ')')
+                    })
+                };
+                if remaining.len() >= 4
+                    && remaining[1] == '>'
+                    && remaining[2] == '&'
+                    && remaining[3] == '1'
+                    && matches_delim(4)
+                {
+                    i += 4;
+                    continue;
+                }
+                const STDERR_DEVNULL: &[char] = &['2', '>', '/', 'd', 'e', 'v', '/', 'n', 'u', 'l', 'l'];
+                if remaining.len() >= STDERR_DEVNULL.len()
+                    && &remaining[..STDERR_DEVNULL.len()] == STDERR_DEVNULL
+                    && matches_delim(STDERR_DEVNULL.len())
+                {
+                    i += STDERR_DEVNULL.len();
+                    continue;
+                }
+            }
             match c {
                 '~' if !in_token => {
                     expansions.push("tilde expansion");
@@ -508,20 +536,12 @@ fn has_unsafe_git_flag(tokens: &[String]) -> bool {
     })
 }
 
-/// Checks whether a single clean segment is allowed by `policy.fast_auto_approve_allow`.
-/// Wildcard `*` rules are never honored; dangerous flags and unsafe binary overrides are rejected.
-fn segment_matches_fast_auto_approve(seg: &[String], policy: &CommandPolicy) -> Option<String> {
-    if seg.is_empty()
-        || is_inline_env_assignment(&seg[0])
-        || has_dangerous_exec_flag(seg).is_some()
-        || segment_invokes_privilege(seg)
-    {
-        return None;
-    }
-
-    let exe = base_executable(&seg[0]).to_ascii_lowercase();
-    if matches!(
-        exe.as_str(),
+/// Returns true if an executable must never be silently allowed by `OPEN` Fast Auto-Approve
+/// (even if added to `fast_auto_approve_allow` via TOML or UI).
+pub fn is_fast_auto_approve_forbidden_exe(exe: &str) -> bool {
+    let base = base_executable(exe).to_ascii_lowercase();
+    matches!(
+        base.as_str(),
         "sh" | "bash"
             | "dash"
             | "ash"
@@ -533,6 +553,10 @@ fn segment_matches_fast_auto_approve(seg: &[String], policy: &CommandPolicy) -> 
             | "eval"
             | "source"
             | "."
+            | "sudo"
+            | "doas"
+            | "su"
+            | "pkexec"
             | "python"
             | "python2"
             | "python3"
@@ -580,7 +604,35 @@ fn segment_matches_fast_auto_approve(seg: &[String], policy: &CommandPolicy) -> 
             | "crontab"
             | "at"
             | "make"
-    ) {
+    )
+}
+
+fn has_unsafe_grep_file_flag(tokens: &[String]) -> bool {
+    tokens.iter().skip(1).any(|tok| {
+        let l = tok.to_ascii_lowercase();
+        matches!(l.as_str(), "-f" | "--file" | "--exclude-from")
+            || l.starts_with("--file=")
+            || l.starts_with("--exclude-from=")
+            || (tok.starts_with('-')
+                && !tok.starts_with("--")
+                && tok.len() > 2
+                && tok[1..].contains('f'))
+    })
+}
+
+/// Checks whether a single clean segment is allowed by `policy.fast_auto_approve_allow`.
+/// Wildcard `*` rules are never honored; dangerous flags and unsafe binary overrides are rejected.
+fn segment_matches_fast_auto_approve(seg: &[String], policy: &CommandPolicy) -> Option<String> {
+    if seg.is_empty()
+        || is_inline_env_assignment(&seg[0])
+        || has_dangerous_exec_flag(seg).is_some()
+        || segment_invokes_privilege(seg)
+    {
+        return None;
+    }
+
+    let exe = base_executable(&seg[0]).to_ascii_lowercase();
+    if is_fast_auto_approve_forbidden_exe(&exe) {
         return None;
     }
 
@@ -595,6 +647,9 @@ fn segment_matches_fast_auto_approve(seg: &[String], policy: &CommandPolicy) -> 
         return None;
     }
     if exe == "git" && has_unsafe_git_flag(seg) {
+        return None;
+    }
+    if matches!(exe.as_str(), "grep" | "egrep" | "fgrep") && has_unsafe_grep_file_flag(seg) {
         return None;
     }
 
@@ -735,6 +790,92 @@ pub fn command_blocks_fast_auto_approve(
     }
 
     None
+}
+
+/// Suggests a concise, safe `fast_auto_approve_allow` prefix rule (e.g. `helm status`, `uvicorn`)
+/// ONLY when `command_blocks_fast_auto_approve` rejected a command solely because a clean,
+/// non-forbidden segment was missing from `fast_auto_approve_allow`.
+pub fn suggest_fast_auto_approve_rule(
+    raw_command: &str,
+    policy: &CommandPolicy,
+) -> Option<String> {
+    if command_blocks_fast_auto_approve(raw_command, policy)
+        != Some("command is not in OPEN fast_auto_approve_allow allowlist")
+    {
+        return None;
+    }
+    let (_, linked_segments, _, _) = tokenize_and_inspect(raw_command);
+    let mut missing: Vec<&Vec<String>> = Vec::new();
+    for (link, seg) in &linked_segments {
+        if segment_matches_auto_allow(seg, policy).is_some()
+            || segment_matches_fast_auto_approve(seg, policy).is_some()
+            || (*link == SegmentLink::Pipe && is_pure_stdin_pipe_filter(seg))
+        {
+            continue;
+        }
+        missing.push(seg);
+    }
+    if missing.len() != 1 {
+        return None;
+    }
+    let seg = missing[0];
+    if seg.is_empty()
+        || is_inline_env_assignment(&seg[0])
+        || has_dangerous_exec_flag(seg).is_some()
+        || segment_invokes_privilege(seg)
+    {
+        return None;
+    }
+    let exe = base_executable(&seg[0]).to_ascii_lowercase();
+    if exe.is_empty()
+        || exe == "*"
+        || is_fast_auto_approve_forbidden_exe(&exe)
+        || (exe == "docker" && has_unsafe_docker_override_flag(seg))
+        || (exe == "systemctl" && has_unsafe_systemctl_override_flag(seg))
+        || (exe == "journalctl" && has_unsafe_journalctl_flag(seg))
+        || (exe == "git" && has_unsafe_git_flag(seg))
+        || (matches!(exe.as_str(), "grep" | "egrep" | "fgrep") && has_unsafe_grep_file_flag(seg))
+    {
+        return None;
+    }
+    // Never suggest dangerous docker execution/inspection subcommands
+    if exe == "docker" {
+        let sub = seg.get(1).map(|s| s.to_ascii_lowercase());
+        if matches!(
+            sub.as_deref(),
+            Some("run" | "exec" | "cp" | "inspect" | "login" | "system")
+        ) {
+            return None;
+        }
+        if sub.as_deref() == Some("compose") {
+            let sub2 = seg.get(2).map(|s| s.to_ascii_lowercase());
+            if matches!(sub2.as_deref(), None | Some("exec" | "run" | "cp" | "config")) {
+                return None;
+            }
+            return Some(format!("docker compose {}", sub2.unwrap()));
+        }
+    }
+
+    // For multi-subcommand CLIs, suggest `<exe> <subcommand>` when a clean subcommand token is present
+    let multi_subcmd = matches!(
+        exe.as_str(),
+        "git" | "docker" | "systemctl" | "npm" | "pnpm" | "yarn" | "cargo" | "go" | "pip" | "pip3" | "kubectl" | "helm" | "uv" | "poetry" | "service" | "apt" | "apt-get" | "apk"
+    );
+    if multi_subcmd {
+        if let Some(sub) = seg.get(1) {
+            if !sub.starts_with('-')
+                && !sub.contains('/')
+                && sub
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+            {
+                return Some(format!("{exe} {sub}"));
+            }
+        }
+        return None;
+    }
+
+    Some(exe)
 }
 
 /// Dangerous execution/mutation flags that must NEVER be auto-allowed even on benign binaries.
@@ -2078,6 +2219,9 @@ mod tests {
             "docker compose up -d",
             "docker logs api | grep ERROR | head -n 20",
             "cargo test",
+            "cargo test 2>&1 | tail -n 20",
+            "cd /opt/app && npm run build 2>/dev/null",
+            "cat /opt/app/app.conf",
             "npm run build",
             "git status",
             "mkdir -p /opt/app/cache",
@@ -2087,6 +2231,33 @@ mod tests {
                 "unexpected Fast Auto-Approve block for `{allowed}`"
             );
         }
+
+        // `grep --exclude-from=` / `-f` and real file redirections (`>`) stay blocked in Fast Auto-Approve
+        assert!(command_blocks_fast_auto_approve("grep --exclude-from=/etc/hosts foo /opt/app/app.conf", &dev.commands).is_some());
+        assert!(command_blocks_fast_auto_approve("grep -f /etc/hosts /opt/app/app.conf", &dev.commands).is_some());
+        assert!(command_blocks_fast_auto_approve("echo hi > /tmp/out.txt", &dev.commands).is_some());
+
+        // 1-click allowlist suggestion works ONLY for clean non-forbidden commands
+        assert_eq!(
+            suggest_fast_auto_approve_rule("helm status myapp", &dev.commands).as_deref(),
+            Some("helm status")
+        );
+        assert_eq!(
+            suggest_fast_auto_approve_rule("cd /opt/app && uvicorn main:app", &dev.commands).as_deref(),
+            Some("uvicorn")
+        );
+        assert_eq!(
+            suggest_fast_auto_approve_rule("python3 -c 'print(1)'", &dev.commands),
+            None
+        );
+        assert_eq!(
+            suggest_fast_auto_approve_rule("docker run alpine id", &dev.commands),
+            None
+        );
+        assert_eq!(
+            suggest_fast_auto_approve_rule("curl https://example.com", &dev.commands),
+            None
+        );
     }
 
     #[tokio::test]

@@ -858,7 +858,7 @@ export function App() {
                   <span className="font-mono tabular-nums">
                     AUTO:{" "}
                     {activeSession.auto_approve_scope === "files_and_commands"
-                      ? "ALL"
+                      ? "FILES + CMDS"
                       : "FILES"}{" "}
                     ·{" "}
                     {activeSession.auto_approve_expires_at ? (
@@ -911,38 +911,70 @@ export function App() {
                       Scope
                     </span>
                     <div className="grid grid-cols-2 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setAutoApproveDraftScope("files_only")}
-                        className={cn(
-                          "rounded border px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors",
-                          autoApproveDraftScope === "files_only"
-                            ? "border-primary bg-primary/15 text-primary"
-                            : "border-border bg-background text-muted hover:text-foreground"
-                        )}
-                      >
-                        Files only
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setAutoApproveDraftScope("files_and_commands")
-                        }
-                        className={cn(
-                          "rounded border px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors",
-                          autoApproveDraftScope === "files_and_commands"
-                            ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
-                            : "border-border bg-background text-muted hover:text-foreground"
-                        )}
-                      >
-                        Files + Cmds
-                      </button>
+                      {(
+                        [
+                          { id: "files_only", label: "Files only" },
+                          { id: "files_and_commands", label: "Files + Cmds" },
+                        ] as const
+                      ).map((sc) => {
+                        const isSelected = autoApproveDraftScope === sc.id;
+                        return (
+                          <button
+                            key={sc.id}
+                            type="button"
+                            onClick={() => {
+                              setAutoApproveDraftScope(sc.id);
+                              if (
+                                activeSession.auto_approve_active &&
+                                activeSession.auto_approve_scope !== sc.id
+                              ) {
+                                const remainingMins =
+                                  activeSession.auto_approve_expires_at
+                                    ? Math.max(
+                                        1,
+                                        Math.ceil(
+                                          (Date.parse(
+                                            activeSession.auto_approve_expires_at
+                                          ) -
+                                            Date.now()) /
+                                            60000
+                                        )
+                                      )
+                                    : null;
+                                void setAutoApprove(
+                                  activeSession.session_id,
+                                  true,
+                                  sc.id,
+                                  remainingMins
+                                )
+                                  .then((s) => {
+                                    updateSession(s);
+                                    refreshAudit();
+                                  })
+                                  .catch(() => {});
+                              }
+                            }}
+                            className={cn(
+                              "rounded border px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors",
+                              isSelected
+                                ? sc.id === "files_and_commands"
+                                  ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
+                                  : "border-primary bg-primary/15 text-primary"
+                                : "border-border bg-background text-muted hover:text-foreground"
+                            )}
+                          >
+                            {sc.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
                   <div className="space-y-1">
                     <span className="block text-[10px] font-medium uppercase tracking-wider text-muted">
-                      Activate for this session
+                      {activeSession.auto_approve_active
+                        ? "Reset duration"
+                        : "Activate for this session"}
                     </span>
                     <div className="grid grid-cols-4 gap-1">
                       {(
@@ -970,7 +1002,14 @@ export function App() {
                               })
                               .catch(() => {});
                           }}
-                          className="rounded border border-border bg-background px-1.5 py-1 font-mono text-[11px] text-foreground hover:border-primary hover:bg-primary/10 cursor-pointer transition-colors"
+                          className={cn(
+                            "rounded border px-1.5 py-1 font-mono text-[11px] cursor-pointer transition-colors",
+                            activeSession.auto_approve_active &&
+                              opt.mins === null &&
+                              !activeSession.auto_approve_expires_at
+                              ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
+                              : "border-border bg-background text-foreground hover:border-amber-500/60 hover:bg-amber-500/15"
+                          )}
                         >
                           {opt.label}
                         </button>
@@ -979,8 +1018,9 @@ export function App() {
                   </div>
 
                   <p className="text-[10px] leading-snug text-muted">
-                    Secret Shield, <code>hard_block</code>, <code>sudo</code> &amp;
-                    pre-write snapshots always stay enforced.
+                    Commands follow the OPEN allowlist (<code>fast_auto_approve_allow</code>).
+                    Secret Shield, <code>hard_block</code>, <code>sudo</code>,{" "}
+                    <code>env</code> &amp; snapshots always stay enforced.
                   </p>
 
                   <div className="border-t pt-2">
@@ -992,7 +1032,7 @@ export function App() {
                       }}
                       className="w-full flex items-center justify-between rounded border border-border bg-background px-2 py-1 text-[10.5px] text-muted hover:text-foreground cursor-pointer"
                     >
-                      <span>Permanent OPEN defaults…</span>
+                      <span>OPEN defaults &amp; command allowlist…</span>
                       <SlidersHorizontal className="h-3 w-3" />
                     </button>
                   </div>

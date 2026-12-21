@@ -65,19 +65,24 @@ hard_block = [
 # Explicit allowlist for OPEN Fast Auto-Approve (Files + Cmds). Everything else falls back to HITL.
 # Never bypasses Secret Shield, hard_block, sudo, non-empty `env`, globs/expansions, or shell wrappers.
 fast_auto_approve_allow = [
-    "npm test", "npm run build", "npm run lint", "npm run typecheck",
-    "pnpm test", "pnpm build", "pnpm lint",
-    "yarn test", "yarn build", "yarn lint",
-    "cargo check", "cargo test", "cargo build", "cargo clippy",
-    "go test", "go build", "go vet",
-    "pytest", "mypy", "ruff", "eslint", "tsc",
+    "cd", "pwd", "id", "hostname", "date", "which", "realpath", "readlink",
+    "echo", "printf", "file", "tree", "diff",
+    "cat", "head", "tail", "grep", "rg", "wc", "sort", "uniq", "cut", "tr",
+    "npm test", "npm run", "npm install", "npm ci",
+    "pnpm test", "pnpm run", "pnpm build", "pnpm lint", "pnpm install",
+    "yarn test", "yarn run", "yarn build", "yarn lint", "yarn install",
+    "cargo check", "cargo test", "cargo build", "cargo clippy", "cargo run", "cargo fmt",
+    "go test", "go build", "go vet", "go run", "go mod",
+    "pytest", "mypy", "ruff", "eslint", "tsc", "pip list", "pip show",
+    "docker ps", "docker images", "docker build",
     "docker compose ps", "docker compose logs", "docker compose up",
     "docker compose down", "docker compose restart", "docker compose build",
     "docker compose pull",
     "docker logs", "docker start", "docker stop", "docker restart", "docker stats",
-    "systemctl reload", "systemctl restart", "systemctl is-active",
-    "systemctl is-enabled", "systemctl list-units",
+    "systemctl reload", "systemctl restart", "systemctl start", "systemctl stop",
+    "systemctl is-active", "systemctl is-enabled", "systemctl list-units",
     "journalctl",
-    "git status", "git log", "git diff", "git branch", "git show", "git rev-parse", "git fetch",
-    "mkdir", "touch"
+    "git status", "git log", "git diff", "git branch", "git show", "git rev-parse",
+    "git fetch", "git add", "git commit", "git stash", "git tag", "git remote",
+    "mkdir", "touch", "cp", "mv", "rmdir"
 ]

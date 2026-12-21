@@ -350,6 +350,8 @@ export type ApprovalPayload =
       use_sudo: boolean;
       risk: CommandRiskTier;
       env?: [string, string][];
+      auto_approve_bypass_reason?: string | null;
+      suggested_allow_rule?: string | null;
     };
 
 export interface ApprovalRequest {
@@ -630,6 +632,12 @@ export async function setAutoApprove(
     scope: scope ?? "files_only",
     minutes: minutes ?? null,
   });
+}
+
+export async function addFastAutoApproveRule(
+  rule: string
+): Promise<PolicyProfile> {
+  return invoke<PolicyProfile>("add_fast_auto_approve_rule", { rule });
 }
 
 export async function setSudoPassword(

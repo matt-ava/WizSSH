@@ -665,9 +665,11 @@ export function PolicyEditorModal() {
                         }
                       />
                       <span>
-                        Auto-approve non-destructive commands &amp; Docker actions{" "}
+                        Auto-approve allowlisted dev commands &amp; Docker actions{" "}
                         <span className="text-muted">
-                          (hard_block, sudo &amp; Secret Shield always stay protected)
+                          (uses <code>fast_auto_approve_allow</code> below;{" "}
+                          <code>hard_block</code>, <code>sudo</code>, <code>env</code> &amp;
+                          Secret Shield stay protected)
                         </span>
                       </span>
                     </label>

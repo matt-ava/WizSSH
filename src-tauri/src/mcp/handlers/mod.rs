@@ -406,6 +406,8 @@ pub(crate) async fn handle_connect_saved_host(
                 use_sudo: false,
                 risk: CommandRiskTier::RequireHitl,
                 env: Vec::new(),
+                auto_approve_bypass_reason: None,
+                suggested_allow_rule: None,
             },
             created_at: Utc::now(),
             rpc_request_id: rpc_id,

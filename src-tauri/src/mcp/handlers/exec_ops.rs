@@ -16,7 +16,7 @@ use crate::docker::{
 use crate::monitor::{collect_system_health, inspect_service_status};
 use crate::policy::command_guard::{
     classify_command, command_blocks_fast_auto_approve, extract_command_segments,
-    extract_command_tokens, extract_strict_file_read_paths,
+    extract_command_tokens, extract_strict_file_read_paths, suggest_fast_auto_approve_rule,
 };
 use crate::policy::{evaluate_path_access, is_secret_denied};
 use crate::ssh::client::SshError;
@@ -203,12 +203,21 @@ pub(crate) async fn dispatch_exec_and_ops_tool(name: &str, call: SessionToolCall
             // non-empty `env`, shell expansions/globs, sub-shell wrappers, interpreters, or commands
             // outside `profile.commands.fast_auto_approve_allow`.
             let invokes_priv = use_sudo || command_invokes_privilege_escalation(&cmd_tokens);
-            let fast_auto_blocked =
-                has_custom_env || command_blocks_fast_auto_approve(command, &profile.commands).is_some();
+            let fast_auto_block_reason = if invokes_priv {
+                Some("sudo / privilege escalation requires HITL")
+            } else if has_custom_env {
+                Some("custom environment variables always require HITL")
+            } else {
+                command_blocks_fast_auto_approve(command, &profile.commands)
+            };
+            let open_cmd_auto_enabled = summary.environment == EnvironmentTier::Dev
+                && (matches!(
+                    summary.auto_approve_scope,
+                    Some(AutoApproveScope::FilesAndCommands)
+                ) || profile.auto_approve_commands);
             let auto_approve_cmd_decision = if needs_hitl
                 && summary.environment == EnvironmentTier::Dev
-                && !invokes_priv
-                && !fast_auto_blocked
+                && fast_auto_block_reason.is_none()
                 && class.tier != CommandRiskTier::HardBlock
             {
                 if matches!(
@@ -257,6 +266,20 @@ pub(crate) async fn dispatch_exec_and_ops_tool(name: &str, call: SessionToolCall
                     }
                 }
 
+                let auto_approve_bypass_reason = if open_cmd_auto_enabled {
+                    fast_auto_block_reason.map(|r| r.to_string())
+                } else {
+                    None
+                };
+                let suggested_allow_rule = if summary.environment == EnvironmentTier::Dev
+                    && !invokes_priv
+                    && !has_custom_env
+                {
+                    suggest_fast_auto_approve_rule(command, &profile.commands)
+                } else {
+                    None
+                };
+
                 emit_pulse("awaiting_hitl", command, "Waiting for human command approval");
                 let req = ApprovalRequest {
                     id: Uuid::new_v4(),
@@ -275,6 +298,8 @@ pub(crate) async fn dispatch_exec_and_ops_tool(name: &str, call: SessionToolCall
                             class.tier
                         },
                         env: env_pairs.clone(),
+                        auto_approve_bypass_reason,
+                        suggested_allow_rule,
                     },
                     created_at: Utc::now(),
                     rpc_request_id: rpc_id.clone(),
@@ -1101,6 +1126,18 @@ pub(crate) async fn dispatch_exec_and_ops_tool(name: &str, call: SessionToolCall
                         use_sudo,
                         risk: CommandRiskTier::RequireHitl,
                         env: Vec::new(),
+                        auto_approve_bypass_reason: if summary.environment == EnvironmentTier::Dev
+                            && use_sudo
+                            && (matches!(
+                                summary.auto_approve_scope,
+                                Some(AutoApproveScope::FilesAndCommands)
+                            ) || profile.auto_approve_commands)
+                        {
+                            Some("sudo / privilege escalation requires HITL".to_string())
+                        } else {
+                            None
+                        },
+                        suggested_allow_rule: None,
                     },
                     created_at: Utc::now(),
                     rpc_request_id: rpc_id.clone(),

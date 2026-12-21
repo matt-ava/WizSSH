@@ -565,6 +565,8 @@ pub(crate) async fn dispatch_file_tool(name: &str, call: SessionToolCall<'_>) ->
                         use_sudo: false,
                         risk: class.tier,
                         env: Vec::new(),
+                        auto_approve_bypass_reason: None,
+                        suggested_allow_rule: None,
                     },
                     created_at: Utc::now(),
                     rpc_request_id: rpc_id.clone(),

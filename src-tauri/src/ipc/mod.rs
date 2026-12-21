@@ -834,6 +834,58 @@ pub async fn set_auto_approve(
 }
 
 #[tauri::command]
+pub async fn add_fast_auto_approve_rule(
+    state: State<'_, AppState>,
+    rule: String,
+) -> Result<PolicyProfile, String> {
+    let normalized = rule.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() || normalized == "*" {
+        return Err("Allowlist rule cannot be empty or wildcard `*`.".to_string());
+    }
+    let first_tok = normalized.split_whitespace().next().unwrap_or("");
+    if crate::policy::command_guard::is_fast_auto_approve_forbidden_exe(first_tok) {
+        return Err(format!(
+            "`{first_tok}` cannot be added to Fast Auto-Approve allowlist (always requires HITL)."
+        ));
+    }
+    let mut dev = state
+        .policy_provider
+        .get_profile("dev")
+        .await
+        .map_err(|e| e.to_string())?;
+    if !dev
+        .commands
+        .fast_auto_approve_allow
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(&normalized))
+    {
+        dev.commands.fast_auto_approve_allow.push(normalized.clone());
+        state
+            .policy_provider
+            .save_profile(dev.clone())
+            .await
+            .map_err(|e| e.to_string())?;
+        let _ = state
+            .audit
+            .record(AuditEvent {
+                id: Uuid::new_v4(),
+                timestamp: Utc::now(),
+                session_id: "policy".into(),
+                host_alias: "dev".into(),
+                environment: EnvironmentTier::Dev,
+                actor: ActorOrigin::Human,
+                action: "policy_fast_allow_add".into(),
+                target: Some(normalized.clone()),
+                decision: "human_saved".into(),
+                exit_code: Some(0),
+                summary: Some(format!("Added `{normalized}` to OPEN fast_auto_approve_allow")),
+            })
+            .await;
+    }
+    Ok(dev)
+}
+
+#[tauri::command]
 pub async fn set_sudo_password(
     state: State<'_, AppState>,
     session_id: String,
