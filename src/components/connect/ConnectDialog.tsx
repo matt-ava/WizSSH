@@ -81,6 +81,7 @@ export function ConnectDialog() {
   const [identitiesOnly, setIdentitiesOnly] = useState(false);
   const [passphrase, setPassphrase] = useState("");
   const [proxyJump, setProxyJump] = useState("");
+  const [proxyCommand, setProxyCommand] = useState("");
   const [forwardAgent, setForwardAgent] = useState(false);
   const [env, setEnv] = useState<EnvironmentTier>("dev");
   const [extraReadText, setExtraReadText] = useState("");
@@ -127,6 +128,7 @@ export function ConnectDialog() {
         key_path: authKind === "key_file" ? keyPath.trim() || null : null,
         identity_agent: identityAgent.trim() || null,
         proxy_jump: proxyJump.trim() || null,
+        proxy_command: proxyCommand.trim() || null,
         forward_agent: forwardAgent,
         environment: env,
         has_saved_secret: Boolean(secretToStore),
@@ -149,6 +151,7 @@ export function ConnectDialog() {
       auth?: AuthMethod;
       environment?: EnvironmentTier;
       proxyJump?: string | null;
+      proxyCommand?: string | null;
       forwardAgent?: boolean;
       extraReadPaths?: string[];
       extraWritePaths?: string[];
@@ -209,6 +212,10 @@ export function ConnectDialog() {
           overrides?.proxyJump !== undefined
             ? overrides.proxyJump
             : proxyJump.trim() || null,
+        proxyCommand:
+          overrides?.proxyCommand !== undefined
+            ? overrides.proxyCommand
+            : proxyCommand.trim() || null,
         forwardAgent:
           overrides?.forwardAgent !== undefined
             ? overrides.forwardAgent
@@ -286,6 +293,8 @@ export function ConnectDialog() {
           (pAlias && h.alias.toLowerCase() === pAlias.toLowerCase()) ||
           h.hostname.toLowerCase() === pHostname.toLowerCase()
       );
+      const pProxyCommand =
+        connectPrefill.proxy_command ?? sshCfgMatch?.proxy_command ?? "";
       const pForwardAgent = Boolean(
         connectPrefill.forward_agent || sshCfgMatch?.forward_agent
       );
@@ -303,6 +312,7 @@ export function ConnectDialog() {
       setIdentityAgent(pAgent);
       setIdentitiesOnly(pIdentitiesOnly);
       setProxyJump(pProxyJump);
+      setProxyCommand(pProxyCommand);
       setForwardAgent(pForwardAgent);
       setSaveProfile(!isQuick);
       setSaveSecretKeychain(Boolean(connectPrefill.has_saved_secret));
@@ -352,6 +362,7 @@ export function ConnectDialog() {
                 auth,
                 environment: pEnv,
                 proxyJump: pProxyJump.trim() || null,
+                proxyCommand: pProxyCommand.trim() || null,
                 forwardAgent: pForwardAgent,
                 extraReadPaths: rp,
                 extraWritePaths: wp,
@@ -398,6 +409,7 @@ export function ConnectDialog() {
             auth,
             environment: pEnv,
             proxyJump: pProxyJump.trim() || null,
+            proxyCommand: pProxyCommand.trim() || null,
             forwardAgent: pForwardAgent,
             extraReadPaths: rp,
             extraWritePaths: wp,
@@ -419,6 +431,7 @@ export function ConnectDialog() {
       setIdentitiesOnly(false);
       setPassphrase("");
       setProxyJump("");
+      setProxyCommand("");
       setForwardAgent(false);
       setExtraReadText("");
       setExtraWriteText("");
@@ -680,6 +693,19 @@ export function ConnectDialog() {
               value={proxyJump}
               onChange={(e) => setProxyJump(e.target.value)}
               placeholder="bastion-eu or ops@jump.example.com:22"
+              className="w-full rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs outline-none focus:border-primary"
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-muted">
+              ProxyCommand{" "}
+              <span className="opacity-70">(optional, e.g. cloudflared access ssh --hostname %h or AWS SSM)</span>
+            </span>
+            <input
+              value={proxyCommand}
+              onChange={(e) => setProxyCommand(e.target.value)}
+              placeholder="cloudflared access ssh --hostname %h"
               className="w-full rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs outline-none focus:border-primary"
             />
           </label>

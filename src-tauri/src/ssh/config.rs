@@ -22,6 +22,8 @@ pub struct SshHostConfig {
     #[serde(default)]
     pub identities_only: bool,
     pub proxy_jump: Option<String>,
+    #[serde(default)]
+    pub proxy_command: Option<String>,
     pub forward_agent: bool,
     pub inferred_env: EnvironmentTier,
     pub is_git_host: bool,
@@ -170,6 +172,7 @@ struct PartialBlock {
     identity_agent: Option<String>,
     identities_only: Option<bool>,
     proxy_jump: Option<String>,
+    proxy_command: Option<String>,
     forward_agent: Option<bool>,
 }
 
@@ -267,6 +270,12 @@ pub fn parse_ssh_config_str(content: &str, source_label: &str) -> Vec<SshHostCon
                     b.proxy_jump = Some(unquoted.to_string());
                 }
             }
+            "proxycommand" => {
+                if let Some(b) = current.as_mut() {
+                    // Preserve interior/trailing quotes in ProxyCommand (e.g. `sh -c "aws ssm ... 'portNumber=%p'"`)
+                    b.proxy_command = Some(val.trim().to_string());
+                }
+            }
             "forwardagent" => {
                 if let Some(b) = current.as_mut() {
                     b.forward_agent = Some(unquoted.eq_ignore_ascii_case("yes"));
@@ -303,6 +312,7 @@ pub fn parse_ssh_config_str(content: &str, source_label: &str) -> Vec<SshHostCon
         let mut port: Option<u16> = None;
         let mut user: Option<String> = None;
         let mut proxy_jump: Option<String> = None;
+        let mut proxy_command: Option<String> = None;
         let mut forward_agent: Option<bool> = None;
         let mut identity_agent: Option<String> = None;
         let mut identities_only: Option<bool> = None;
@@ -324,6 +334,9 @@ pub fn parse_ssh_config_str(content: &str, source_label: &str) -> Vec<SshHostCon
             }
             if proxy_jump.is_none() {
                 proxy_jump = b.proxy_jump.clone();
+            }
+            if proxy_command.is_none() {
+                proxy_command = b.proxy_command.clone();
             }
             if forward_agent.is_none() {
                 forward_agent = b.forward_agent;
@@ -366,6 +379,15 @@ pub fn parse_ssh_config_str(content: &str, source_label: &str) -> Vec<SshHostCon
         let inferred_env = infer_environment_from_alias(&alias);
         let is_git_host = is_git_forge_host(&alias, &hostname, &resolved_user);
 
+        let resolved_proxy_command = proxy_command.and_then(|pc| {
+            let trimmed = pc.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
+
         hosts.push(SshHostConfig {
             alias,
             hostname,
@@ -376,6 +398,7 @@ pub fn parse_ssh_config_str(content: &str, source_label: &str) -> Vec<SshHostCon
             identity_agent: resolved_agent,
             identities_only: identities_only.unwrap_or(false),
             proxy_jump,
+            proxy_command: resolved_proxy_command,
             forward_agent: forward_agent.unwrap_or(false),
             inferred_env,
             is_git_host,
@@ -727,6 +750,38 @@ Match host api.prod.internal exec "true"
         let tok_hosts = parse_ssh_config_str(tok_cfg, "test");
         let app1 = tok_hosts.iter().find(|h| h.alias == "app1.corp").unwrap();
         assert_eq!(app1.hostname, "app1.corp.internal.example.com");
+
+        let proxy_cfg = r#"
+Host cf-box
+    HostName cf.example.com
+    User ops
+    ProxyCommand cloudflared access ssh --hostname %h
+
+Host ssm-box
+    HostName i-0123456789abcdef0
+    User ec2-user
+    ProxyCommand sh -c "aws ssm start-session --target %h --document-name AWS-StartSSHSession --parameters 'portNumber=%p'"
+
+Host direct-box
+    HostName 10.0.0.5
+    ProxyCommand none
+
+Host *
+    ProxyCommand nc %h %p
+"#;
+        let proxy_hosts = parse_ssh_config_str(proxy_cfg, "test");
+        let cf = proxy_hosts.iter().find(|h| h.alias == "cf-box").unwrap();
+        assert_eq!(
+            cf.proxy_command.as_deref(),
+            Some("cloudflared access ssh --hostname %h")
+        );
+        let ssm = proxy_hosts.iter().find(|h| h.alias == "ssm-box").unwrap();
+        assert_eq!(
+            ssm.proxy_command.as_deref(),
+            Some("sh -c \"aws ssm start-session --target %h --document-name AWS-StartSSHSession --parameters 'portNumber=%p'\"")
+        );
+        let direct = proxy_hosts.iter().find(|h| h.alias == "direct-box").unwrap();
+        assert_eq!(direct.proxy_command, None);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

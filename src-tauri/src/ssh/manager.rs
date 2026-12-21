@@ -24,6 +24,8 @@ pub struct SessionSummary {
     #[serde(default)]
     pub proxy_jump: Option<String>,
     #[serde(default)]
+    pub proxy_command: Option<String>,
+    #[serde(default)]
     pub forward_agent: bool,
     #[serde(default)]
     pub disconnected: bool,
@@ -65,6 +67,7 @@ pub struct LiveSession {
     pub port: u16,
     pub user: String,
     pub proxy_jump: Option<String>,
+    pub proxy_command: Option<String>,
     pub forward_agent: bool,
     auth_snapshot: RwLock<AuthMethod>,
     pub environment: RwLock<EnvironmentTier>,
@@ -97,6 +100,7 @@ impl LiveSession {
             port: self.port,
             user: self.user.clone(),
             proxy_jump: self.proxy_jump.clone(),
+            proxy_command: self.proxy_command.clone(),
             forward_agent: self.forward_agent,
             disconnected: self.client.is_closed(),
             environment: *self.environment.read().await,
@@ -217,6 +221,7 @@ impl SessionManager {
             environment,
             accept_unknown_host_key,
             proxy_jump,
+            None,
             false,
         )
         .await
@@ -233,6 +238,7 @@ impl SessionManager {
         environment: EnvironmentTier,
         accept_unknown_host_key: bool,
         proxy_jump: Option<String>,
+        proxy_command: Option<String>,
         forward_agent: bool,
     ) -> SshResult<SessionSummary> {
         let client = SshClient::connect_with_full_options(
@@ -243,6 +249,8 @@ impl SessionManager {
             self.known_hosts.clone(),
             accept_unknown_host_key,
             proxy_jump.as_deref(),
+            proxy_command.as_deref(),
+            Some(&host_alias),
             forward_agent,
         )
         .await?;
@@ -266,6 +274,7 @@ impl SessionManager {
             port,
             user,
             proxy_jump,
+            proxy_command,
             forward_agent,
             auth_snapshot: RwLock::new(auth),
             environment: RwLock::new(environment),
@@ -366,6 +375,8 @@ impl SessionManager {
             self.known_hosts.clone(),
             false,
             old.proxy_jump.as_deref(),
+            old.proxy_command.as_deref(),
+            Some(&old.host_alias),
             old.forward_agent,
         )
         .await?;
@@ -377,6 +388,7 @@ impl SessionManager {
             port: old.port,
             user: old.user.clone(),
             proxy_jump: old.proxy_jump.clone(),
+            proxy_command: old.proxy_command.clone(),
             forward_agent: old.forward_agent,
             auth_snapshot: RwLock::new(auth),
             environment: RwLock::new(env),

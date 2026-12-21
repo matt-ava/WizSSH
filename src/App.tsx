@@ -358,6 +358,7 @@ export function App() {
         identity_file: ev.key_path,
         identity_agent: ev.identity_agent ?? null,
         proxy_jump: ev.proxy_jump,
+        proxy_command: ev.proxy_command ?? null,
         forward_agent: Boolean(ev.forward_agent),
         has_saved_secret: ev.has_saved_secret,
         extra_read_paths: ev.extra_read_paths,
@@ -1272,6 +1273,10 @@ export function App() {
                         savedMatch?.proxy_jump ??
                         activeSession.proxy_jump ??
                         null,
+                      proxy_command:
+                        savedMatch?.proxy_command ??
+                        activeSession.proxy_command ??
+                        null,
                       forward_agent: Boolean(
                         savedMatch?.forward_agent ?? activeSession.forward_agent
                       ),
@@ -1320,11 +1325,18 @@ export function App() {
                             {isAiPaused ? "AI PAUSED" : envStyle.label}
                           </button>
                         </div>
-                        {activeSession.proxy_jump && (
+                        {activeSession.proxy_command ? (
+                          <div
+                            className="font-mono text-[9.5px] text-muted truncate"
+                            title={activeSession.proxy_command}
+                          >
+                            via ProxyCommand
+                          </div>
+                        ) : activeSession.proxy_jump ? (
                           <div className="font-mono text-[9.5px] text-muted truncate">
                             via {activeSession.proxy_jump}
                           </div>
-                        )}
+                        ) : null}
                       </div>
 
                       <p className="text-[10px] text-muted leading-snug">
@@ -1546,6 +1558,7 @@ export function App() {
                           identity_file: host.key_path,
                           identity_agent: host.identity_agent ?? null,
                           proxy_jump: host.proxy_jump ?? null,
+                          proxy_command: host.proxy_command ?? null,
                           forward_agent: Boolean(host.forward_agent),
                           inferred_env: host.environment,
                           auth_kind: host.auth_kind,
@@ -1603,6 +1616,7 @@ export function App() {
                             identity_file: host.key_path,
                             identity_agent: host.identity_agent ?? null,
                             proxy_jump: host.proxy_jump ?? null,
+                            proxy_command: host.proxy_command ?? null,
                             forward_agent: Boolean(host.forward_agent),
                             inferred_env: host.environment,
                             auth_kind: host.auth_kind,

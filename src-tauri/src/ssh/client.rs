@@ -477,6 +477,7 @@ async fn bridge_forwarded_agent_channel(
 pub struct SshClient {
     handle: Handle<ClientHandler>,
     _jump_handles: Vec<Handle<ClientHandler>>,
+    _proxy_child: Option<crate::ssh::proxy_command::ProxyChildHandle>,
     sftp: Arc<SftpSession>,
     pub sftp_only: bool,
     pub forward_agent: bool,
@@ -721,6 +722,8 @@ impl SshClient {
             known_hosts,
             accept_unknown_host_key,
             proxy_jump,
+            None,
+            None,
             false,
         )
         .await
@@ -735,6 +738,8 @@ impl SshClient {
         known_hosts: Arc<KnownHostsStore>,
         accept_unknown_host_key: bool,
         proxy_jump: Option<&str>,
+        proxy_command: Option<&str>,
+        host_alias: Option<&str>,
         forward_agent: bool,
     ) -> SshResult<Self> {
         // Keep healthy idle/background sessions alive across NATs/firewalls via SSH keepalives
@@ -766,16 +771,24 @@ impl SshClient {
             identity_agent: id_agent,
         };
 
+        let active_proxy_cmd = proxy_command
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
+
         let mut jump_handles: Vec<Handle<ClientHandler>> = Vec::new();
-        let jump_list: Vec<String> = proxy_jump
-            .map(|raw| {
-                raw.split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
-                    .take(4)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let jump_list: Vec<String> = if active_proxy_cmd.is_some() {
+            Vec::new()
+        } else {
+            proxy_jump
+                .map(|raw| {
+                    raw.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+                        .take(4)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
 
         if !jump_list.is_empty() {
             let ssh_configs = crate::ssh::config::load_user_ssh_config();
@@ -832,7 +845,45 @@ impl SshClient {
             target_identity_agent,
         );
 
-        let connect_res = if let Some(last_jump) = jump_handles.last() {
+        let mut proxy_child_handle: Option<crate::ssh::proxy_command::ProxyChildHandle> = None;
+
+        let connect_res = if let Some(cmd_template) = active_proxy_cmd {
+            let (proxy_stream, child_handle) = crate::ssh::proxy_command::spawn_proxy_command(
+                cmd_template,
+                host,
+                port,
+                user,
+                host_alias.unwrap_or(host),
+            )
+            .map_err(SshError::Connect)?;
+            proxy_child_handle = Some(child_handle);
+            match tokio::time::timeout(
+                Duration::from_secs(25),
+                client::connect_stream(config, proxy_stream, handler),
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(_) => {
+                    let stderr_note = proxy_child_handle
+                        .as_ref()
+                        .map(|h| {
+                            let s = h.stderr_summary();
+                            h.terminate();
+                            s
+                        })
+                        .unwrap_or_default();
+                    let extra = if stderr_note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (ProxyCommand stderr: {stderr_note})")
+                    };
+                    return Err(SshError::Connect(format!(
+                        "timed out connecting to {host}:{port} via ProxyCommand{extra}"
+                    )));
+                }
+            }
+        } else if let Some(last_jump) = jump_handles.last() {
             let channel = last_jump
                 .channel_open_direct_tcpip(host, port as u32, "127.0.0.1", 0)
                 .await
@@ -859,6 +910,14 @@ impl SshClient {
         let mut handle = match connect_res {
             Ok(h) => h,
             Err(e) => {
+                let stderr_note = proxy_child_handle
+                    .as_ref()
+                    .map(|h| {
+                        let s = h.stderr_summary();
+                        h.terminate();
+                        s
+                    })
+                    .unwrap_or_default();
                 if let Some(status) = observed_status.lock().await.clone() {
                     match status {
                         KnownHostStatus::Unknown { fingerprint } => {
@@ -869,6 +928,11 @@ impl SshClient {
                         }
                         KnownHostStatus::Trusted => {}
                     }
+                }
+                if !stderr_note.is_empty() {
+                    return Err(SshError::Connect(format!(
+                        "{e} (ProxyCommand stderr: {stderr_note})"
+                    )));
                 }
                 return Err(SshError::Connect(e.to_string()));
             }
@@ -904,6 +968,7 @@ impl SshClient {
         Ok(Self {
             handle,
             _jump_handles: jump_handles,
+            _proxy_child: proxy_child_handle,
             sftp: Arc::new(sftp),
             sftp_only,
             forward_agent,
@@ -2293,6 +2358,9 @@ echo "UP=$UP"
             let _ = jh
                 .disconnect(russh::Disconnect::ByApplication, "closed by user", "en")
                 .await;
+        }
+        if let Some(child) = &self._proxy_child {
+            child.terminate();
         }
     }
 }

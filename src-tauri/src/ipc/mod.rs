@@ -530,19 +530,31 @@ pub async fn ssh_connect(
     environment: EnvironmentTier,
     accept_unknown_host_key: bool,
     proxy_jump: Option<String>,
+    proxy_command: Option<String>,
     forward_agent: Option<bool>,
     extra_read_paths: Option<Vec<String>>,
     extra_write_paths: Option<Vec<String>>,
 ) -> Result<ConnectResponse, String> {
-    let resolved_forward_agent = match forward_agent {
-        Some(v) => v,
-        None => load_user_ssh_config()
-            .into_iter()
-            .find(|h| {
-                h.alias.eq_ignore_ascii_case(&host_alias)
-                    || h.hostname.eq_ignore_ascii_case(&hostname)
-            })
-            .is_some_and(|h| h.forward_agent),
+    let ssh_cfg_match = if forward_agent.is_none() || proxy_command.is_none() {
+        load_user_ssh_config().into_iter().find(|h| {
+            h.alias.eq_ignore_ascii_case(&host_alias)
+                || h.hostname.eq_ignore_ascii_case(&hostname)
+        })
+    } else {
+        None
+    };
+    let resolved_forward_agent = forward_agent
+        .unwrap_or_else(|| ssh_cfg_match.as_ref().is_some_and(|h| h.forward_agent));
+    let resolved_proxy_command = match proxy_command {
+        Some(pc) => {
+            let trimmed = pc.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => ssh_cfg_match.and_then(|h| h.proxy_command),
     };
     match state
         .sessions
@@ -555,6 +567,7 @@ pub async fn ssh_connect(
             environment,
             accept_unknown_host_key,
             proxy_jump,
+            resolved_proxy_command,
             resolved_forward_agent,
         )
         .await

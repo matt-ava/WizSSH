@@ -78,6 +78,8 @@ pub struct OpenConnectDialogEvent {
     pub identity_agent: Option<String>,
     pub proxy_jump: Option<String>,
     #[serde(default)]
+    pub proxy_command: Option<String>,
+    #[serde(default)]
     pub forward_agent: bool,
     pub environment: EnvironmentTier,
     pub has_saved_secret: bool,
@@ -675,6 +677,7 @@ mod tests {
                 key_path: None,
                 identity_agent: None,
                 proxy_jump: None,
+                proxy_command: None,
                 forward_agent: false,
                 environment: EnvironmentTier::Dev,
                 has_saved_secret: false,
@@ -693,6 +696,7 @@ mod tests {
                 key_path: None,
                 identity_agent: None,
                 proxy_jump: None,
+                proxy_command: None,
                 forward_agent: false,
                 environment: EnvironmentTier::Locked,
                 has_saved_secret: false,

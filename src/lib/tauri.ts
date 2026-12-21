@@ -87,6 +87,7 @@ export interface OpenConnectDialogEvent {
   key_path: string | null;
   identity_agent?: string | null;
   proxy_jump: string | null;
+  proxy_command?: string | null;
   forward_agent?: boolean;
   environment: EnvironmentTier;
   has_saved_secret: boolean;
@@ -106,6 +107,7 @@ export interface SavedHostProfile {
   key_path: string | null;
   identity_agent?: string | null;
   proxy_jump?: string | null;
+  proxy_command?: string | null;
   forward_agent?: boolean;
   environment: EnvironmentTier;
   has_saved_secret: boolean;
@@ -139,6 +141,7 @@ export interface SshHostConfig {
   identity_agent?: string | null;
   identities_only?: boolean;
   proxy_jump: string | null;
+  proxy_command?: string | null;
   forward_agent: boolean;
   inferred_env: EnvironmentTier;
   is_git_host: boolean;
@@ -169,6 +172,7 @@ export interface SessionSummary {
   port: number;
   user: string;
   proxy_jump?: string | null;
+  proxy_command?: string | null;
   forward_agent?: boolean;
   disconnected?: boolean;
   environment: EnvironmentTier;
@@ -567,6 +571,7 @@ export async function sshConnect(params: {
   environment: EnvironmentTier;
   acceptUnknownHostKey: boolean;
   proxyJump?: string | null;
+  proxyCommand?: string | null;
   forwardAgent?: boolean | null;
   extraReadPaths?: string[];
   extraWritePaths?: string[];
@@ -574,6 +579,7 @@ export async function sshConnect(params: {
   return invoke<ConnectResponse>("ssh_connect", {
     ...params,
     proxyJump: params.proxyJump ?? null,
+    proxyCommand: params.proxyCommand ?? null,
     forwardAgent: params.forwardAgent ?? null,
     extraReadPaths: params.extraReadPaths ?? null,
     extraWritePaths: params.extraWritePaths ?? null,

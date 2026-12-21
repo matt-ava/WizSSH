@@ -1020,7 +1020,80 @@ async fn integration_ssh_sftp_sudo_and_mcp_against_docker() {
         assert_eq!(parsed["result"]["serverInfo"]["name"], "wizssh-mcp");
     }
 
-    // 9. Regression test: disconnect() MUST NOT deadlock and must cleanly remove the session
+    // 9. End-to-end ProxyCommand test against live Docker sshd (`%h` / `%p` stdio TCP relay)
+    {
+        let py_script = tmp_dir.join("tcp_stdio_proxy.py");
+        std::fs::write(
+            &py_script,
+            r#"import socket, sys, threading
+host, port = sys.argv[1], int(sys.argv[2])
+s = socket.create_connection((host, port), timeout=10)
+def s2o():
+    try:
+        while True:
+            d = s.recv(4096)
+            if not d:
+                break
+            sys.stdout.buffer.write(d)
+            sys.stdout.buffer.flush()
+    except Exception:
+        pass
+    finally:
+        try: s.close()
+        except Exception: pass
+t = threading.Thread(target=s2o, daemon=True)
+t.start()
+try:
+    while True:
+        d = sys.stdin.buffer.read1(4096)
+        if not d:
+            break
+        s.sendall(d)
+except Exception:
+    pass
+finally:
+    try: s.close()
+    except Exception: pass
+"#,
+        )
+        .unwrap();
+        let py_bin = if cfg!(windows) { "python" } else { "python3" };
+        let proxy_cmd = format!(
+            "{py_bin} -u \"{}\" %h %p",
+            py_script.to_string_lossy().replace('\\', "/")
+        );
+        let proxy_sess = sessions
+            .connect_with_full_options(
+                "prod-ubuntu-proxy".into(),
+                "127.0.0.1".into(),
+                2221,
+                "dev".into(),
+                AuthMethod::KeyFile {
+                    path: key_path.clone(),
+                    passphrase: None,
+                    extra_paths: Vec::new(),
+                    identity_agent: Some("none".into()),
+                    identities_only: true,
+                },
+                EnvironmentTier::Dev,
+                true,
+                None,
+                Some(proxy_cmd),
+                false,
+            )
+            .await
+            .expect("ProxyCommand SSH connection against Docker must succeed");
+        let live_proxy = sessions.get(&proxy_sess.session_id).await.unwrap();
+        let notes = live_proxy
+            .client
+            .read_file_text("/home/dev/notes.txt", 4096)
+            .await
+            .expect("SFTP read over ProxyCommand");
+        assert!(notes.contains("Hello from WizSSH Ubuntu"));
+        assert!(sessions.disconnect(&proxy_sess.session_id).await);
+    }
+
+    // 10. Regression test: disconnect() MUST NOT deadlock and must cleanly remove the session
     let disconnected = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         sessions.disconnect(&ubuntu_sess.session_id),
