@@ -9,9 +9,12 @@ pub enum AutoApproveScope {
     /// Auto-approve `propose_file_edit` inside `write_paths` (snapshots & Secret Shield stay active).
     #[default]
     FilesOnly,
-    /// Auto-approve file writes + non-destructive commands + Docker start/stop/restart
-    /// (Secret Shield, `hard_block`, and `sudo` always remain enforced).
+    /// Auto-approve file writes + allowlisted dev commands (`fast_auto_approve_allow`) + Docker actions
+    /// (Secret Shield, `hard_block`, `sudo`, and `env` always remain enforced).
     FilesAndCommands,
+    /// Explicit opt-in full-dev mode on `OPEN` (`dev`) sessions: auto-approves file writes and all
+    /// commands except Secret Shield (`deny_paths`), `hard_block`, `sudo`/`doas`/`su`, and `env` HITL.
+    FullDev,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

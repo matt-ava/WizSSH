@@ -801,6 +801,7 @@ pub async fn set_auto_approve(
     let scope_label = match chosen_scope {
         AutoApproveScope::FilesOnly => "files_only",
         AutoApproveScope::FilesAndCommands => "files_and_commands",
+        AutoApproveScope::FullDev => "full_dev",
     };
     let duration_label = match minutes {
         Some(m) => format!("{}m", m.clamp(1, 480)),

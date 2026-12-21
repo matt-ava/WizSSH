@@ -846,20 +846,24 @@ export function App() {
                 className={cn(
                   "flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium cursor-pointer transition-colors",
                   activeSession.auto_approve_active
-                    ? "border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    ? activeSession.auto_approve_scope === "full_dev"
+                      ? "border-orange-500/60 bg-orange-500/20 text-orange-700 dark:text-orange-300"
+                      : "border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300"
                     : permanentOpenAutoFiles || permanentOpenAutoCmds
                       ? "border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
                       : "border-border bg-surface text-muted hover:text-foreground"
                 )}
-                title="Fast-Dev Auto-Approve for this OPEN session (Secret Shield, hard_block, sudo & auto-snapshots always stay active)"
+                title="Fast-Dev Auto-Approve for this OPEN session (Secret Shield, hard_block, sudo, env & auto-snapshots always stay active)"
               >
                 <Zap className="h-3.5 w-3.5" />
                 {activeSession.auto_approve_active ? (
                   <span className="font-mono tabular-nums">
                     AUTO:{" "}
-                    {activeSession.auto_approve_scope === "files_and_commands"
-                      ? "FILES + CMDS"
-                      : "FILES"}{" "}
+                    {activeSession.auto_approve_scope === "full_dev"
+                      ? "FULL DEV"
+                      : activeSession.auto_approve_scope === "files_and_commands"
+                        ? "SAFE CMDS"
+                        : "FILES"}{" "}
                     ·{" "}
                     {activeSession.auto_approve_expires_at ? (
                       <CountdownLabel
@@ -881,7 +885,7 @@ export function App() {
               </button>
 
               {showAutoApproveMenu && (
-                <div className="absolute right-0 top-full z-50 mt-1.5 w-72 rounded-lg border bg-surface p-3 shadow-2xl space-y-2.5 text-xs">
+                <div className="absolute right-0 top-full z-50 mt-1.5 w-80 rounded-lg border bg-surface p-3 shadow-2xl space-y-2.5 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-foreground flex items-center gap-1.5">
                       <Zap className="h-3.5 w-3.5 text-amber-400" />
@@ -910,11 +914,12 @@ export function App() {
                     <span className="block text-[10px] font-medium uppercase tracking-wider text-muted">
                       Scope
                     </span>
-                    <div className="grid grid-cols-2 gap-1">
+                    <div className="grid grid-cols-3 gap-1">
                       {(
                         [
                           { id: "files_only", label: "Files only" },
-                          { id: "files_and_commands", label: "Files + Cmds" },
+                          { id: "files_and_commands", label: "Safe Cmds" },
+                          { id: "full_dev", label: "Full Dev" },
                         ] as const
                       ).map((sc) => {
                         const isSelected = autoApproveDraftScope === sc.id;
@@ -955,11 +960,13 @@ export function App() {
                               }
                             }}
                             className={cn(
-                              "rounded border px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors",
+                              "rounded border px-1.5 py-1 text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap",
                               isSelected
-                                ? sc.id === "files_and_commands"
-                                  ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
-                                  : "border-primary bg-primary/15 text-primary"
+                                ? sc.id === "full_dev"
+                                  ? "border-orange-500/70 bg-orange-500/20 text-orange-300"
+                                  : sc.id === "files_and_commands"
+                                    ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
+                                    : "border-primary bg-primary/15 text-primary"
                                 : "border-border bg-background text-muted hover:text-foreground"
                             )}
                           >
@@ -1018,7 +1025,24 @@ export function App() {
                   </div>
 
                   <p className="text-[10px] leading-snug text-muted">
-                    Commands follow the OPEN allowlist (<code>fast_auto_approve_allow</code>).
+                    {autoApproveDraftScope === "full_dev" ? (
+                      <>
+                        <strong className="text-orange-300">Full Dev:</strong>{" "}
+                        auto-approves writes &amp; all commands on this dev host (
+                        <code>docker exec</code>, <code>curl</code>, scripts, globs).
+                      </>
+                    ) : autoApproveDraftScope === "files_and_commands" ? (
+                      <>
+                        <strong className="text-amber-300">Safe Cmds:</strong>{" "}
+                        auto-approves writes &amp; commands in{" "}
+                        <code>fast_auto_approve_allow</code>.
+                      </>
+                    ) : (
+                      <>
+                        <strong className="text-primary">Files only:</strong>{" "}
+                        auto-approves file edits inside <code>write_paths</code>.
+                      </>
+                    )}{" "}
                     Secret Shield, <code>hard_block</code>, <code>sudo</code>,{" "}
                     <code>env</code> &amp; snapshots always stay enforced.
                   </p>
@@ -1307,10 +1331,12 @@ export function App() {
                             ? "Break-Glass ON: AI can propose Diffs (HITL)."
                             : activeSession.environment === "dev" &&
                                 activeSession.auto_approve_active
-                              ? activeSession.auto_approve_scope ===
-                                "files_and_commands"
-                                ? "Auto-Approve ON (Files + Cmds): Secret Shield, hard_block & sudo stay protected."
-                                : "Auto-Approve ON (Files only): snapshots & Secret Shield stay active."
+                              ? activeSession.auto_approve_scope === "full_dev"
+                                ? "Auto-Approve ON (Full Dev): all non-sudo/non-hard_block commands run automatically; Secret Shield stays protected."
+                                : activeSession.auto_approve_scope ===
+                                    "files_and_commands"
+                                  ? "Auto-Approve ON (Safe Cmds): allowlisted commands & file edits auto-approve; Secret Shield, hard_block & sudo stay protected."
+                                  : "Auto-Approve ON (Files only): snapshots & Secret Shield stay active."
                               : envStyle.summary}
                       </p>
 

@@ -561,6 +561,7 @@ impl SqliteAuditSink {
                             | "approved"
                             | "approved_with_edits"
                             | "auto_approved_window"
+                            | "auto_approved_full_dev"
                             | "auto_approved_policy"
                     );
                     if executed {

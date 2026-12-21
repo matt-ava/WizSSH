@@ -866,6 +866,87 @@ async fn integration_ssh_sftp_sudo_and_mcp_against_docker() {
             )
             .await
             .unwrap();
+
+        // 7h4. Full Dev scope on OPEN (`dev`) auto-approves arbitrary dev commands without HITL
+        // while keeping Secret Shield, hard_block, and per-call `env` HITL strictly enforced
+        {
+            live_alpine
+                .auto_approve
+                .write()
+                .await
+                .activate(wizssh_lib::core::models::AutoApproveScope::FullDev, Some(15));
+            let _ = approval_channel.take_captured();
+            let (_, fulldev_resp) = mcp_post(
+                mcp_info.port,
+                &token,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 75,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "execute_command",
+                        "arguments": {
+                            "session_id": alpine_sid,
+                            "command": "sh -c 'echo fulldev-ok'",
+                            "reason": "verify FullDev skips HITL for non-allowlisted dev command"
+                        }
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(fulldev_resp["result"]["isError"], false);
+            assert!(fulldev_resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("fulldev-ok"));
+            assert!(
+                approval_channel.take_captured().is_empty(),
+                "FullDev should auto-approve non-sudo/non-hard_block commands without HITL"
+            );
+
+            // Secret Shield & hard_block remain enforced even in FullDev
+            let (_, fulldev_secret) = mcp_post(
+                mcp_info.port,
+                &token,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 76,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "execute_command",
+                        "arguments": {
+                            "session_id": alpine_sid,
+                            "command": "cat /opt/alpine-app/.env",
+                            "reason": "verify Secret Shield holds in FullDev"
+                        }
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(fulldev_secret["result"]["isError"], true);
+
+            let (_, fulldev_hb) = mcp_post(
+                mcp_info.port,
+                &token,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 77,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "execute_command",
+                        "arguments": {
+                            "session_id": alpine_sid,
+                            "command": "rm -rf /",
+                            "reason": "verify hard_block holds in FullDev"
+                        }
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(fulldev_hb["result"]["isError"], true);
+
+            live_alpine.auto_approve.write().await.revoke();
+        }
     }
 
     // 8. Test wizssh-mcp-proxy binary end-to-end over stdio <-> local HTTP MCP server

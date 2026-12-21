@@ -61,11 +61,18 @@ export function HitlApprovalModal() {
         .sessions.find((s) => s.session_id === active.request.session_id) ?? null;
     if (active.request.payload.kind === "command_exec") {
       setEditedText(active.request.payload.command);
-      // On a command prompt, default to `files_and_commands` (never downgrade an already-active `files_and_commands` session!)
-      setAutoScope("files_and_commands");
+      // If `files_and_commands` (Safe Cmds) is already active and this command still needed HITL,
+      // pre-select `full_dev` so upgrading takes 1 click; if `full_dev` is already active, keep it.
+      setAutoScope(
+        liveSess?.auto_approve_active &&
+          (liveSess.auto_approve_scope === "full_dev" ||
+            liveSess.auto_approve_scope === "files_and_commands")
+          ? "full_dev"
+          : "files_and_commands"
+      );
     } else {
       setEditedText(active.request.payload.proposed_content);
-      // Preserve `files_and_commands` if already active on the session; otherwise default to `files_only`
+      // Preserve active scope if already on; otherwise default to `files_only`
       setAutoScope(
         liveSess?.auto_approve_active && liveSess.auto_approve_scope
           ? liveSess.auto_approve_scope
@@ -112,14 +119,14 @@ export function HitlApprovalModal() {
   }, [active, editing, editedText, shiftHitlRequest]);
 
   const handleApproveAndAuto = useCallback(
-    async (minutes: number | null) => {
+    async (minutes: number | null, overrideScope?: AutoApproveScope) => {
       if (!active || busyAuto) return;
       setBusyAuto(true);
       try {
         const updated = await setAutoApprove(
           active.request.session_id,
           true,
-          autoScope,
+          overrideScope ?? autoScope,
           minutes
         );
         updateSession(updated);
@@ -299,7 +306,11 @@ export function HitlApprovalModal() {
                     <Info className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
                     <span>
                       <strong className="text-amber-300">
-                        Auto-Approve (Files + Cmds) is ON
+                        Auto-Approve (
+                        {sessionAutoScope === "full_dev"
+                          ? "Full Dev"
+                          : "Safe Cmds"}
+                        ) is ON
                       </strong>{" "}
                       — confirmation required:{" "}
                       <code className="text-amber-100">
@@ -307,7 +318,7 @@ export function HitlApprovalModal() {
                       </code>
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     {request.payload.suggested_allow_rule && (
                       <button
                         type="button"
@@ -328,6 +339,23 @@ export function HitlApprovalModal() {
                         <code>{request.payload.suggested_allow_rule}</code>
                       </button>
                     )}
+                    {sessionAutoScope !== "full_dev" &&
+                      !request.payload.use_sudo &&
+                      (!request.payload.env ||
+                        request.payload.env.length === 0) && (
+                        <button
+                          type="button"
+                          disabled={busyAuto}
+                          onClick={() =>
+                            void handleApproveAndAuto(null, "full_dev")
+                          }
+                          className="flex items-center gap-1 rounded border border-orange-500/60 bg-orange-500/20 px-2 py-1 text-[11px] font-medium text-orange-200 hover:bg-orange-500/30 cursor-pointer disabled:opacity-50"
+                          title="Approve now and switch this OPEN session to Full Dev Auto-Approve (runs all non-hard_block, non-sudo commands automatically; Secret Shield stays protected)"
+                        >
+                          <Zap className="h-3 w-3" />
+                          Approve &amp; Full Dev (Session)
+                        </button>
+                      )}
                     <button
                       type="button"
                       onClick={() => setShowPolicyModal(true, "dev")}
@@ -454,17 +482,19 @@ export function HitlApprovalModal() {
                   className={cn(
                     "h-8 flex items-center gap-1.5 rounded-md border px-3 text-xs font-medium cursor-pointer disabled:opacity-50 transition-colors",
                     sessionAutoActive
-                      ? "border-amber-500/60 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                      ? sessionAutoScope === "full_dev"
+                        ? "border-orange-500/60 bg-orange-500/20 text-orange-200 hover:bg-orange-500/30"
+                        : "border-amber-500/60 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
                       : "border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
                   )}
                 >
                   <Zap className="h-3.5 w-3.5" />
                   <span>
                     {sessionAutoActive
-                      ? sessionAutoScope === "files_and_commands"
-                        ? "AUTO: FILES + CMDS"
-                        : request.payload.kind === "command_exec"
-                          ? "AUTO: FILES → +CMDS"
+                      ? sessionAutoScope === "full_dev"
+                        ? "AUTO: FULL DEV"
+                        : sessionAutoScope === "files_and_commands"
+                          ? "AUTO: SAFE CMDS"
                           : "AUTO: FILES"
                       : "Approve & Auto"}
                   </span>
@@ -472,7 +502,7 @@ export function HitlApprovalModal() {
                 </button>
 
                 {showAutoMenu && (
-                  <div className="absolute bottom-full right-0 z-50 mb-1.5 w-72 rounded-lg border bg-surface p-3 shadow-2xl space-y-2.5 text-xs">
+                  <div className="absolute bottom-full right-0 z-50 mb-1.5 w-80 rounded-lg border bg-surface p-3 shadow-2xl space-y-2.5 text-xs">
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-foreground flex items-center gap-1.5">
                         <Zap className="h-3.5 w-3.5 text-amber-400" />
@@ -494,31 +524,32 @@ export function HitlApprovalModal() {
                       <span className="block text-[10px] font-medium uppercase tracking-wider text-muted">
                         Scope
                       </span>
-                      <div className="grid grid-cols-2 gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setAutoScope("files_only")}
-                          className={cn(
-                            "rounded border px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors",
-                            autoScope === "files_only"
-                              ? "border-primary bg-primary/15 text-primary"
-                              : "border-border bg-background text-muted hover:text-foreground"
-                          )}
-                        >
-                          Files only
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setAutoScope("files_and_commands")}
-                          className={cn(
-                            "rounded border px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors",
-                            autoScope === "files_and_commands"
-                              ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
-                              : "border-border bg-background text-muted hover:text-foreground"
-                          )}
-                        >
-                          Files + Cmds
-                        </button>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(
+                          [
+                            { id: "files_only", label: "Files only" },
+                            { id: "files_and_commands", label: "Safe Cmds" },
+                            { id: "full_dev", label: "Full Dev" },
+                          ] as const
+                        ).map((sc) => (
+                          <button
+                            key={sc.id}
+                            type="button"
+                            onClick={() => setAutoScope(sc.id)}
+                            className={cn(
+                              "rounded border px-1.5 py-1 text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap",
+                              autoScope === sc.id
+                                ? sc.id === "full_dev"
+                                  ? "border-orange-500/70 bg-orange-500/20 text-orange-300"
+                                  : sc.id === "files_and_commands"
+                                    ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
+                                    : "border-primary bg-primary/15 text-primary"
+                                : "border-border bg-background text-muted hover:text-foreground"
+                            )}
+                          >
+                            {sc.label}
+                          </button>
+                        ))}
                       </div>
                     </div>
 
@@ -556,9 +587,27 @@ export function HitlApprovalModal() {
                     </div>
 
                     <p className="text-[10px] leading-snug text-muted">
-                      Commands follow the OPEN allowlist (
-                      <code>fast_auto_approve_allow</code>). Secret Shield,{" "}
-                      <code>hard_block</code>, <code>sudo</code>,{" "}
+                      {autoScope === "full_dev" ? (
+                        <>
+                          <strong className="text-orange-300">Full Dev:</strong>{" "}
+                          auto-approves writes &amp; all commands on this dev
+                          host (<code>docker exec</code>, <code>curl</code>,
+                          scripts, globs).
+                        </>
+                      ) : autoScope === "files_and_commands" ? (
+                        <>
+                          <strong className="text-amber-300">Safe Cmds:</strong>{" "}
+                          auto-approves writes &amp; commands in{" "}
+                          <code>fast_auto_approve_allow</code>.
+                        </>
+                      ) : (
+                        <>
+                          <strong className="text-primary">Files only:</strong>{" "}
+                          auto-approves file edits inside{" "}
+                          <code>write_paths</code>.
+                        </>
+                      )}{" "}
+                      Secret Shield, <code>hard_block</code>, <code>sudo</code>,{" "}
                       <code>env</code> &amp; snapshots always stay enforced.
                     </p>
 

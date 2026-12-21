@@ -4,7 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 
 export type EnvironmentTier = "dev" | "staging" | "prod" | "locked";
 
-export type AutoApproveScope = "files_only" | "files_and_commands";
+export type AutoApproveScope = "files_only" | "files_and_commands" | "full_dev";
 
 export type PathAccessVerdict =
   | "secret_blocked"

@@ -548,7 +548,7 @@ pub(crate) async fn dispatch_file_tool(name: &str, call: SessionToolCall<'_>) ->
                 && (profile.auto_approve_commands
                     || matches!(
                         summary.auto_approve_scope,
-                        Some(AutoApproveScope::FilesAndCommands)
+                        Some(AutoApproveScope::FilesAndCommands | AutoApproveScope::FullDev)
                     ));
             if class.tier == CommandRiskTier::RequireHitl && !auto_approve_logs {
                 emit_pulse("awaiting_hitl", &cmd, "Waiting for human log-read approval");

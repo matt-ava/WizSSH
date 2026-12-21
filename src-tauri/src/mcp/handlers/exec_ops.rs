@@ -198,29 +198,37 @@ pub(crate) async fn dispatch_exec_and_ops_tool(name: &str, call: SessionToolCall
             let mut decision_label = "auto_allowed".to_string();
             let mut was_edited = false;
 
-            // Optional OPEN (`dev`) Fast Auto-Approve for explicitly allowlisted dev commands:
-            // NEVER bypasses Secret Shield (already checked above), `hard_block`, `sudo`/`doas`/`su`,
-            // non-empty `env`, shell expansions/globs, sub-shell wrappers, interpreters, or commands
-            // outside `profile.commands.fast_auto_approve_allow`.
+            // Optional OPEN (`dev`) Fast Auto-Approve:
+            // - `FilesAndCommands` / `profile.auto_approve_commands`: explicit allowlist (`fast_auto_approve_allow`).
+            // - `FullDev`: explicit opt-in unrestricted dev commands on `OPEN` sessions.
+            // Neither mode EVER bypasses Secret Shield (already checked above), `hard_block`,
+            // `sudo`/`doas`/`su`, or per-call `env` HITL review.
             let invokes_priv = use_sudo || command_invokes_privilege_escalation(&cmd_tokens);
-            let fast_auto_block_reason = if invokes_priv {
-                Some("sudo / privilege escalation requires HITL")
-            } else if has_custom_env {
-                Some("custom environment variables always require HITL")
-            } else {
-                command_blocks_fast_auto_approve(command, &profile.commands)
-            };
-            let open_cmd_auto_enabled = summary.environment == EnvironmentTier::Dev
+            let is_full_dev_window = summary.environment == EnvironmentTier::Dev
+                && matches!(summary.auto_approve_scope, Some(AutoApproveScope::FullDev));
+            let is_allowlist_cmd_auto = summary.environment == EnvironmentTier::Dev
                 && (matches!(
                     summary.auto_approve_scope,
                     Some(AutoApproveScope::FilesAndCommands)
                 ) || profile.auto_approve_commands);
+            let fast_auto_block_reason = if invokes_priv {
+                Some("sudo / privilege escalation requires HITL")
+            } else if has_custom_env {
+                Some("custom environment variables always require HITL")
+            } else if is_full_dev_window {
+                None
+            } else {
+                command_blocks_fast_auto_approve(command, &profile.commands)
+            };
+            let open_cmd_auto_enabled = is_full_dev_window || is_allowlist_cmd_auto;
             let auto_approve_cmd_decision = if needs_hitl
                 && summary.environment == EnvironmentTier::Dev
                 && fast_auto_block_reason.is_none()
                 && class.tier != CommandRiskTier::HardBlock
             {
-                if matches!(
+                if is_full_dev_window {
+                    Some("auto_approved_full_dev")
+                } else if matches!(
                     summary.auto_approve_scope,
                     Some(AutoApproveScope::FilesAndCommands)
                 ) {
@@ -1093,6 +1101,11 @@ pub(crate) async fn dispatch_exec_and_ops_tool(name: &str, call: SessionToolCall
             let auto_approve_docker = if summary.environment == EnvironmentTier::Dev && !use_sudo {
                 if matches!(
                     summary.auto_approve_scope,
+                    Some(AutoApproveScope::FullDev)
+                ) {
+                    Some("auto_approved_full_dev")
+                } else if matches!(
+                    summary.auto_approve_scope,
                     Some(AutoApproveScope::FilesAndCommands)
                 ) {
                     Some("auto_approved_window")
@@ -1130,7 +1143,7 @@ pub(crate) async fn dispatch_exec_and_ops_tool(name: &str, call: SessionToolCall
                             && use_sudo
                             && (matches!(
                                 summary.auto_approve_scope,
-                                Some(AutoApproveScope::FilesAndCommands)
+                                Some(AutoApproveScope::FilesAndCommands | AutoApproveScope::FullDev)
                             ) || profile.auto_approve_commands)
                         {
                             Some("sudo / privilege escalation requires HITL".to_string())
